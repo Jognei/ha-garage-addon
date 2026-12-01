@@ -325,11 +325,15 @@ def api_part_photos(pid):
         return err(f"Couldn't download that picture ({getattr(e, 'code', '') or e.__class__.__name__})")
     replace = bool(b.get("replace"))
     if replace:  # swap out earlier web pictures, keep the ones taken by hand
-        for r in db.rows("SELECT id, filename FROM part_photos WHERE part_id=? AND source='web'", (pid,)):
+        for r in db.rows("SELECT id, filename FROM part_photos WHERE part_id=? AND source IN ('web','similar')", (pid,)):
             db.execute("DELETE FROM part_photos WHERE id=?", (r["id"],))
             remove_photo_file(r["filename"])
-    has_own = db.row("SELECT 1 AS x FROM part_photos WHERE part_id=? AND source='own'", (pid,))
-    i = add_photo(pid, name, "web", url, b.get("page_url") or "", main=bool(b.get("main")) or not has_own)
+    # "similar": a picture of the same kind of part, not this exact one; it never goes in front of a better photo
+    similar = bool(b.get("similar"))
+    better = ("'own'" if not similar else "'own','web'")
+    has_better = db.row(f"SELECT 1 AS x FROM part_photos WHERE part_id=? AND source IN ({better})", (pid,))
+    i = add_photo(pid, name, "similar" if similar else "web", url, b.get("page_url") or "",
+                  main=bool(b.get("main")) or not has_better)
     return jsonify(id=i, photos=part_photos(pid))
 
 

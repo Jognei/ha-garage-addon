@@ -142,6 +142,26 @@ class PartMediaTest(unittest.TestCase):
         self.assertEqual([p["source"] for p in r["photos"]], ["own", "web"])
         self.assertEqual(r["photos"][1]["source_url"], "https://img.example.com/b.png")
 
+    def test_similar_part_pictures_stay_behind_better_ones(self):
+        pid = self.part(name="Valve cover gasket set")
+
+        class Resp(io.BytesIO):
+            headers = {"Content-Type": "image/png"}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        with mock.patch.object(part_media, "check_public"), \
+                mock.patch("urllib.request.OpenerDirector.open", side_effect=lambda *a, **k: Resp(png())):
+            post = lambda **kw: self.c.post(f"/api/parts/{pid}/photos", json={"url": "https://img.example.com/x.png", **kw}).get_json()  # noqa: E731
+            r = post(similar=True)
+            self.assertEqual([p["source"] for p in r["photos"]], ["similar"])  # alone: it's the main photo
+            r = post()  # the exact part found later goes in front
+            self.assertEqual([p["source"] for p in r["photos"]], ["web", "similar"])
+            r = post(similar=True)  # another stand-in stays behind it
+            self.assertEqual([p["source"] for p in r["photos"]], ["web", "similar", "similar"])
+            r = post(replace=True)  # replace clears earlier web and similar pictures
+            self.assertEqual([p["source"] for p in r["photos"]], ["web"])
+
     def test_adopt_part_photo_documents(self):
         a = self.part(name="Belt (A/C)")
         b = self.part(name="Belt (Power Steering)")

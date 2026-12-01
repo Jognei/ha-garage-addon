@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.59
+
+- Part photos: a picture of the same kind of part (not that exact one) is labelled "Similar part" on the part's
+  page and never shown in front of your own photo or an exact one. AI agents: set_part_photo takes similar.
+
 ## 1.0.56
 
 - Parts look like a parts shop: a grid of photos with the name and part number. Pick a vehicle, tap tags (Engine,

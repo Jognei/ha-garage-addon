@@ -106,7 +106,10 @@ TOOLS = [
                             "out earlier web pictures.",
           {"part_id": {"type": "integer"}, "image_url": {"type": "string"},
            "page_url": {"type": "string", "description": "The page the picture was found on, kept as its source"},
-           "replace": {"type": "boolean"}}, ["part_id", "image_url"]),
+           "replace": {"type": "boolean"},
+           "similar": {"type": "boolean", "description": "The picture shows the same kind of part, not this exact one "
+                                                         "(labelled so on the part, and never put in front of a better photo)"}},
+          ["part_id", "image_url"]),
     _tool("remove_part_photo", "Delete one of a part's photos (photo ids come from get_part).",
           {"photo_id": {"type": "integer"}}, ["photo_id"]),
 ]
@@ -310,7 +313,8 @@ def run_tool(name, a):
         return {"renamed": t["name"], "to": a["rename_to"], "merged": "merged_into" in r}
     if name == "set_part_photo":
         r = call("POST", f"/parts/{int(a['part_id'])}/photos",
-                 {"url": a["image_url"], "page_url": a.get("page_url") or "", "replace": bool(a.get("replace"))})
+                 {"url": a["image_url"], "page_url": a.get("page_url") or "", "replace": bool(a.get("replace")),
+                  "similar": bool(a.get("similar"))})
         return {"part_id": int(a["part_id"]), "photo_id": r["id"],
                 "photos": [{k: p[k] for k in ("id", "source", "source_url", "page_url")} for p in r["photos"]]}
     if name == "remove_part_photo":

@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS part_photos (
   id INTEGER PRIMARY KEY,
   part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
   filename TEXT NOT NULL,          -- in documents/parts/
-  source TEXT DEFAULT 'own',       -- own (taken or uploaded by hand) / web (a product picture found online)
+  source TEXT DEFAULT 'own',       -- own (taken or uploaded by hand) / web (this part, found online) / similar (same kind of part)
   source_url TEXT DEFAULT '',      -- where a web picture was downloaded from
   page_url TEXT DEFAULT '',        -- the page it was found on
   sort INTEGER DEFAULT 0,          -- lowest first = the part's main photo

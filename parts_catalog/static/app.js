@@ -1042,8 +1042,11 @@ async function partPage(id) {
     if (!ph) return;
     $('#pMain img').src = ph.url;
     $$('.pthumbs button').forEach((b) => b.classList.toggle('active', +b.dataset.i === i));
-    $('#pSrc').innerHTML = ph.source === 'web' && (ph.page_url || ph.source_url)
-      ? `Picture from <a href="${esc(ph.page_url || ph.source_url)}" target="_blank" rel="noopener">${esc(domain(ph.page_url || ph.source_url))}</a>` : (ph.source === 'own' ? 'Your photo' : '');
+    const from = ph.page_url || ph.source_url;
+    const link = from ? ` <a href="${esc(from)}" target="_blank" rel="noopener">${esc(domain(from))}</a>` : '';
+    $('#pSrc').innerHTML = ph.source === 'own' ? 'Your photo'
+      : ph.source === 'similar' ? `Similar part, not this exact one${link ? ' · picture from' + link : ''}`
+      : link ? 'Picture from' + link : '';
   };
   showPhoto(0);
   $$('.pthumbs button').forEach((b) => (b.onclick = () => showPhoto(+b.dataset.i)));
