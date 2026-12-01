@@ -12,7 +12,7 @@ DOC_DIR = os.path.join(DATA_DIR, "documents")
 STATUSES = ["Needed", "Check", "Ordered", "On hand", "Installed"]
 KINDS = ["Car", "Truck", "Motorcycle", "Other"]
 DOC_KINDS = ["Manual", "Receipt", "Part photo", "Photo", "Other"]  # "Photo" = what a vehicle's own picture is saved as
-UPLOAD_DOC_KINDS = [k for k in DOC_KINDS if k != "Photo"]
+UPLOAD_DOC_KINDS = [k for k in DOC_KINDS if k not in ("Photo", "Part photo")]  # part photos live on the part
 PROJECT_STATUSES = ["Planned", "In progress", "Done"]
 
 SCHEMA = """
@@ -99,6 +99,28 @@ CREATE TABLE IF NOT EXISTS parts (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS tags (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  sort INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS part_tags (
+  part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (part_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS ix_part_tags_tag ON part_tags(tag_id);
+CREATE TABLE IF NOT EXISTS part_photos (
+  id INTEGER PRIMARY KEY,
+  part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,          -- in documents/parts/
+  source TEXT DEFAULT 'own',       -- own (taken or uploaded by hand) / web (a product picture found online)
+  source_url TEXT DEFAULT '',      -- where a web picture was downloaded from
+  page_url TEXT DEFAULT '',        -- the page it was found on
+  sort INTEGER DEFAULT 0,          -- lowest first = the part's main photo
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_part_photos_part ON part_photos(part_id);
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY,
   car_id INTEGER NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
@@ -175,8 +197,12 @@ def apply_pending_restore():
 def init():
     os.makedirs(DOC_DIR, exist_ok=True)
     conn = connect()
+    had_tags = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tags'").fetchone()
     conn.executescript(SCHEMA)
     add_missing_columns(conn)
+    if not had_tags:  # first start with tags: turn the parts' categories into tags, once
+        from .part_media import seed_tags
+        seed_tags(conn)
     conn.commit()
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.56
+
+- Parts look like a parts shop: a grid of photos with the name and part number. Pick a vehicle, tap tags (Engine,
+  Transmission, Suspension, Interior...) to narrow it down, filter by status, or search by name or number.
+- Tap a part for its page: photos, part number (tap Copy), status, tags, when it was ordered and installed, where it's
+  stored, receipt and notes. Mark installed asks for the date and mileage.
+- Photos belong to the part: add your own, paste a picture's address (Google Images link included), pick the main
+  one. Older "Part photo" files can be moved onto their parts.
+- Tags: one shared list, added and renamed under Edit tags. Existing categories become tags on first start.
+- AI agents: list_tags, tag_parts, edit_tag, set_part_photo, remove_part_photo and get_part; list_parts filters by
+  tag and photo; add_parts and update_part take tags.
+
 ## 1.0.55
 
 - Needed now: mark any service as needed (the Needed link on a vehicle's Upcoming services, or the checkbox when

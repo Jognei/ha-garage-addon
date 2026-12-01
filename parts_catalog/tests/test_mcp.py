@@ -227,6 +227,50 @@ class McpTest(unittest.TestCase):
         self.assertFalse(err, part)
         self.assertEqual((part["car_id"], part["car"]), (kombi, "Purple Kombi"))
 
+    def test_agents_tag_parts_and_set_photos(self):
+        self.c.post("/api/cars", json={"name": "Teal Coupe"})
+        r, err = self.tool("add_parts", vehicle="Teal Coupe", items=[{"name": "Clutch disc", "tags": ["Drivetrain"]},
+                                                                      {"name": "Floor mat"}])
+        a, b = r["part_ids"]
+        self.assertFalse(err, r)
+        r, err = self.tool("tag_parts", part_ids=[a, b], add=["Teal project"], remove=["Drivetrain"])
+        self.assertFalse(err, r)
+        self.assertEqual([x["tags"] for x in r], [["Teal project"], ["Teal project"]])
+        self.assertIn("No part with id", self.tool("tag_parts", part_ids=[a, 99999], add=["X"])[0])
+        listed, _ = self.tool("list_parts", vehicle="Teal Coupe", tag="Teal project")
+        self.assertEqual(sorted(p["id"] for p in listed), sorted([a, b]))
+        part, _ = self.tool("update_part", part_id=b, tags=["Interior"])
+        self.assertEqual(part["tags"], ["Interior"])
+        tags, _ = self.tool("list_tags", vehicle="Teal Coupe")
+        self.assertEqual({t["name"]: t["parts"] for t in tags}["Interior"], 1)
+        r, _ = self.tool("edit_tag", tag="teal project", rename_to="Coupe refresh")
+        self.assertEqual(r["to"], "Coupe refresh")
+        self.assertEqual(self.tool("get_part", part_id=a)[0]["tags"], ["Coupe refresh"])
+        # photos: a private address is refused; a public one is downloaded and kept with the part
+        self.assertTrue(self.tool("set_part_photo", part_id=a, image_url="http://127.0.0.1/x.png")[1])
+        from io import BytesIO
+        from unittest import mock
+        from PIL import Image
+        buf = BytesIO()
+        Image.new("RGB", (8, 8), "blue").save(buf, "PNG")
+
+        class Resp(BytesIO):
+            headers = {"Content-Type": "image/png"}
+            def __enter__(self): return self
+            def __exit__(self, *x): return False
+        from app import part_media
+        with mock.patch.object(part_media, "check_public"), \
+                mock.patch("urllib.request.OpenerDirector.open", side_effect=lambda *x, **k: Resp(buf.getvalue())):
+            r, err = self.tool("set_part_photo", part_id=a, image_url="https://img.example.com/disc.png",
+                               page_url="https://shop.example.com/disc")
+        self.assertFalse(err, r)
+        self.assertEqual(r["photos"][0]["source"], "web")
+        self.assertEqual(self.tool("list_parts", vehicle="Teal Coupe", has_photo=True)[0][0]["id"], a)
+        r, _ = self.tool("remove_part_photo", photo_id=r["photo_id"])
+        self.assertEqual(r["photos_left"], 0)
+        r, _ = self.tool("edit_tag", tag="Coupe refresh", delete=True)
+        self.assertEqual(r["parts_untagged"], 1)
+
     def test_internal_calls_pass_allowlist(self):
         try:
             server.ALLOWED_CLIENTS = {"172.30.32.2"}

@@ -53,7 +53,7 @@ class AddonTest(unittest.TestCase):
     def test_document_kinds(self):
         cid = self.c.post("/api/cars", json={"name": "Kinds car"}).get_json()["id"]
         ref = self.c.get("/api/refdata").get_json()["doc_kinds"]
-        self.assertIn("Part photo", ref)
+        self.assertNotIn("Part photo", ref)  # part photos live on the part now; older files of that kind still load
         self.assertNotIn("Photo", ref)  # vehicle photos aren't picked by hand
         did = self.c.post("/api/documents", data={"car_id": str(cid), "kind": "Part photo", "title": "Filter",
                                                    "file": (io.BytesIO(b"x"), "f.jpg")}, content_type="multipart/form-data").get_json()["ids"][0]

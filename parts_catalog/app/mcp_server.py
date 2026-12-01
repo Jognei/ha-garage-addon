@@ -23,7 +23,10 @@ PART_FIELDS = {
     "purchased_date": {"type": "string", "description": "YYYY-MM-DD"}, "location": {"type": "string"},
     "installed_mileage": {"type": "integer"}, "installed_date": {"type": "string"}, "url": {"type": "string"},
     "notes": {"type": "string"},
+    "tags": {"type": "array", "items": {"type": "string"},
+             "description": "Tags such as Engine, Transmission, Suspension, Interior (new names are created)"},
 }
+TAG_LIST = {"type": "array", "items": {"type": "string"}}
 
 
 def _tool(name, description, props=None, required=()):
@@ -77,15 +80,35 @@ TOOLS = [
           ["vehicle", "schedule"]),
     _tool("set_vehicle_notes", "Overall notes for a vehicle (history, quirks, mods). Replaces them, or adds a line with append=true.",
           {"vehicle": VEHICLE, "notes": {"type": "string"}, "append": {"type": "boolean"}}, ["vehicle", "notes"]),
-    _tool("list_parts", "Parts, filtered by vehicle, status and/or a search over name, part number and brand.",
-          {"vehicle": VEHICLE, "status": {"type": "string", "enum": STATUSES}, "search": {"type": "string"}}),
+    _tool("list_parts", "Parts, filtered by vehicle, status, tag and/or a search over name, part number and brand. Each has its "
+                        "tags and whether it has a photo.",
+          {"vehicle": VEHICLE, "status": {"type": "string", "enum": STATUSES}, "search": {"type": "string"},
+           "tag": {"type": "string", "description": "Only parts with this tag (or any of several, comma-separated)"},
+           "has_photo": {"type": "boolean", "description": "true = only parts with a photo, false = only parts without one"}}),
+    _tool("get_part", "One part in full: details, tags and photos (each photo's id, source own/web and where it came from).",
+          {"part_id": {"type": "integer"}}, ["part_id"]),
     _tool("add_parts", "Add one or more parts (e.g. from an order). Status defaults to Needed.",
           {"vehicle": {**VEHICLE, "description": VEHICLE["description"] + "; omit for unassigned"},
            "items": {"type": "array", "items": {"type": "object", "properties": PART_FIELDS, "required": ["name"]}}},
           ["items"]),
-    _tool("update_part", "Change a part, e.g. its status (Ordered → On hand → Installed), installed mileage, or the vehicle it's for.",
+    _tool("update_part", "Change a part, e.g. its status (Ordered → On hand → Installed), installed mileage, or the vehicle it's for. "
+                         "tags replaces the part's tags.",
           {"part_id": {"type": "integer"}, "vehicle": {**VEHICLE, "description": VEHICLE["description"] + "; moves the part to it"},
            **{k: v for k, v in PART_FIELDS.items()}}, ["part_id"]),
+    _tool("list_tags", "The tag list (Engine, Transmission, Suspension, ...) with how many parts have each.",
+          {"vehicle": {**VEHICLE, "description": VEHICLE["description"] + "; counts only that vehicle's parts"}}),
+    _tool("tag_parts", "Add and/or remove tags on one or more parts. Tags that don't exist yet are created.",
+          {"part_ids": {"type": "array", "items": {"type": "integer"}}, "add": TAG_LIST, "remove": TAG_LIST}, ["part_ids"]),
+    _tool("edit_tag", "Rename a tag (renaming onto an existing tag merges them) or delete it from the list and every part.",
+          {"tag": {"type": "string"}, "rename_to": {"type": "string"}, "delete": {"type": "boolean"}}, ["tag"]),
+    _tool("set_part_photo", "Give a part a photo from a picture's web address (a direct image URL, e.g. a product picture). "
+                            "It's downloaded and stored with the part. Photos taken by hand stay first; replace=true swaps "
+                            "out earlier web pictures.",
+          {"part_id": {"type": "integer"}, "image_url": {"type": "string"},
+           "page_url": {"type": "string", "description": "The page the picture was found on, kept as its source"},
+           "replace": {"type": "boolean"}}, ["part_id", "image_url"]),
+    _tool("remove_part_photo", "Delete one of a part's photos (photo ids come from get_part).",
+          {"photo_id": {"type": "integer"}}, ["photo_id"]),
 ]
 
 
@@ -247,17 +270,57 @@ def run_tool(name, a):
             q.append(f"car_id={vehicle(a['vehicle'])['id']}")
         if a.get("status"):
             q.append("status=" + a["status"].replace(" ", "%20"))
+        from urllib.parse import quote
         if a.get("search"):
-            from urllib.parse import quote
             q.append("q=" + quote(a["search"]))
-        keep = ("id", "name", "part_number", "brand", "category", "qty", "status", "supplier", "price", "car",
-                "installed_mileage", "installed_date", "notes")
+        if a.get("tag"):
+            q.append("tag=" + quote(a["tag"]))
+        if a.get("has_photo") is not None:
+            q.append("photo=" + ("1" if a["has_photo"] else "0"))
+        keep = ("id", "name", "part_number", "brand", "tags", "qty", "status", "supplier", "price", "car",
+                "installed_mileage", "installed_date", "notes", "photo_count")
         return [{k: p.get(k) for k in keep} for p in call("GET", "/parts" + ("?" + "&".join(q) if q else ""))]
+    if name == "get_part":
+        return call("GET", f"/parts/{int(a['part_id'])}")
+    if name == "list_tags":
+        qs = f"?car_id={vehicle(a['vehicle'])['id']}" if a.get("vehicle") else ""
+        return [{"name": t["name"], "parts": t["parts"]} for t in call("GET", "/tags" + qs)]
+    if name == "tag_parts":
+        ids = a.get("part_ids")
+        if not isinstance(ids, list) or not ids:
+            raise ToolError("part_ids must be a list of part ids, e.g. [12, 15]")
+        for pid in ids:  # all checked first, so a typo doesn't leave half the parts tagged
+            try:
+                call("GET", f"/parts/{int(str(pid))}")
+            except (ToolError, ValueError):
+                raise ToolError(f"No part with id {pid!r}. Part ids come from list_parts.") from None
+        return [{"part_id": int(pid), **call("PUT", f"/parts/{int(pid)}/tags", {"add": a.get("add") or [], "remove": a.get("remove") or []})}
+                for pid in ids]
+    if name == "edit_tag":
+        tags = call("GET", "/tags")
+        t = next((t for t in tags if t["name"].lower() == str(a["tag"]).strip().lower()), None)
+        if not t:
+            raise ToolError(f"No tag {a['tag']!r}. Tags: " + ", ".join(x["name"] for x in tags))
+        if a.get("delete"):
+            call("DELETE", f"/tags/{t['id']}")
+            return {"deleted": t["name"], "parts_untagged": t["parts"]}
+        if not a.get("rename_to"):
+            raise ToolError("Give rename_to, or delete=true")
+        r = call("PUT", f"/tags/{t['id']}", {"name": a["rename_to"]})
+        return {"renamed": t["name"], "to": a["rename_to"], "merged": "merged_into" in r}
+    if name == "set_part_photo":
+        r = call("POST", f"/parts/{int(a['part_id'])}/photos",
+                 {"url": a["image_url"], "page_url": a.get("page_url") or "", "replace": bool(a.get("replace"))})
+        return {"part_id": int(a["part_id"]), "photo_id": r["id"],
+                "photos": [{k: p[k] for k in ("id", "source", "source_url", "page_url")} for p in r["photos"]]}
+    if name == "remove_part_photo":
+        r = call("DELETE", f"/part-photos/{int(a['photo_id'])}")
+        return {"removed": int(a["photo_id"]), "photos_left": len(r["photos"])}
     if name == "add_parts":
         car_id = vehicle(a["vehicle"])["id"] if a.get("vehicle") else None
         ids = []
         for it in a.get("items") or []:
-            ids.append(call("POST", "/parts", {**{k: v for k, v in it.items() if k in PART_FIELDS}, "car_id": car_id})["id"])
+            ids.append(call("POST", "/parts", {**{k: v for k, v in it.items() if k in PART_FIELDS}, "car_id": car_id})["id"])  # tags too
         return {"added": len(ids), "part_ids": ids}
     if name == "update_part":
         pid = a["part_id"]

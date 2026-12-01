@@ -20,6 +20,7 @@ from flask import Flask, jsonify, request, send_from_directory, send_file
 from . import db
 from .epc_api import bp as epc_bp
 from .mcp_server import bp as mcp_bp, INTERNAL
+from . import part_media
 
 STATIC = os.path.join(db.ROOT, "static")
 SETTINGS_PATH = os.path.join(db.DATA_DIR, "settings.json")
@@ -37,6 +38,7 @@ app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024  # service manuals are big
 app.register_blueprint(epc_bp)
 app.register_blueprint(mcp_bp)
+app.register_blueprint(part_media.bp)
 
 # Common service intervals offered as one-click presets: (title, miles, months, group).
 PRESETS = [
@@ -994,6 +996,13 @@ def part_filter(a):
         sts = a["status"].split(",")
         where.append(f"p.status IN ({','.join('?' * len(sts))})")
         args += sts
+    tags = part_media.as_list(a.get("tag"))
+    if tags:  # any of the tags
+        where.append(f"""p.id IN (SELECT pt.part_id FROM part_tags pt JOIN tags t ON t.id=pt.tag_id
+                         WHERE t.name COLLATE NOCASE IN ({','.join('?' * len(tags))}))""")
+        args += tags
+    if a.get("photo") in ("0", "1"):
+        where.append(("" if a["photo"] == "1" else "NOT ") + "EXISTS (SELECT 1 FROM part_photos ph WHERE ph.part_id=p.id)")
     q = (a.get("q") or "").strip()
     if q:
         like = f"%{q}%"
@@ -1007,24 +1016,34 @@ def part_filter(a):
 @app.route("/api/parts", methods=["GET", "POST"])
 def api_parts():
     if request.method == "POST":
+        b = body()
         try:
-            return jsonify(id=insert_part(body()))
+            pid = insert_part(b)
         except ValueError as e:
             return err(str(e))
+        if b.get("tags") is not None:
+            part_media.set_part_tags(db.connect(), pid, part_media.as_list(b["tags"]))
+            db.connect().commit()
+        return jsonify(id=pid)
     where, args = part_filter(request.args)
     sql = PART_SELECT + where + """
         ORDER BY CASE p.status WHEN 'Needed' THEN 0 WHEN 'Check' THEN 1 WHEN 'Ordered' THEN 2
                  WHEN 'On hand' THEN 3 ELSE 4 END, p.category COLLATE NOCASE, p.name COLLATE NOCASE"""
-    return jsonify(db.rows(sql, args))
+    return jsonify(part_media.enrich(db.rows(sql, args)))
 
 
 @app.route("/api/parts/<int:pid>", methods=["GET", "PUT", "DELETE"])
 def api_part(pid):
     if request.method == "DELETE":
+        part_media.delete_part_photos(pid)
         db.execute("DELETE FROM parts WHERE id=?", (pid,))
         return jsonify(ok=True)
     if request.method == "PUT":
-        vals = part_values(body())
+        b = body()
+        if b.get("tags") is not None:
+            part_media.set_part_tags(db.connect(), pid, part_media.as_list(b["tags"]))
+            db.connect().commit()
+        vals = part_values(b)
         if vals.get("status") == "Installed":
             cur = db.row("SELECT installed_date FROM parts WHERE id=?", (pid,))
             if cur and not cur["installed_date"] and "installed_date" not in vals:
@@ -1034,7 +1053,11 @@ def api_part(pid):
                        list(vals.values()) + [pid])
         return jsonify(ok=True)
     p = db.row(PART_SELECT + " WHERE p.id=?", (pid,))
-    return jsonify(p) if p else err("No such part", 404)
+    if not p:
+        return err("No such part", 404)
+    part_media.enrich([p])
+    p["photos"] = part_media.part_photos(pid)
+    return jsonify(p)
 
 
 @app.route("/api/purchases", methods=["POST"])

@@ -150,6 +150,7 @@ const routes = [
   [/^\/?$/, home],
   [/^\/car\/(\d+)(?:\/(\w+))?$/, carPage],
   [/^\/parts$/, allPartsPage],
+  [/^\/part\/(\d+)$/, partPage],
   [/^\/add-car$/, addCarPage],
   [/^\/settings$/, settingsPage],
 ];
@@ -165,7 +166,7 @@ async function route() {
   const [path, qs] = hash.split('?');
   const params = new URLSearchParams(qs || '');
   const key = path.split('/')[1] || 'home';
-  $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === (['car', 'add-car'].includes(key) ? 'home' : key)));
+  $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.nav === (['car', 'add-car'].includes(key) ? 'home' : key === 'part' ? 'parts' : key)));
   if (!REF) {
     try { REF = await api('/refdata'); } catch (e) {
       view.innerHTML = `<div class="panel empty">${esc(e.message)} <button class="link" id="retry">Retry</button></div>`;
@@ -855,88 +856,269 @@ function presetsDialog(car, existing) {
 
 // ----- parts (per car or all) -----
 
-async function partsSection(el, { car = null, params = new URLSearchParams() } = {}) {
-  const cars = await api('/cars');
-  const filter = params.get('status') || localStorage.getItem('partsFilter') || 'all';
-  const q = params.get('q') || '';
-  const carFilter = car ? String(car.id) : (params.get('car') || '');
-  let qs = [];
-  if (carFilter) qs.push('car_id=' + carFilter);
-  if (q) qs.push('q=' + encodeURIComponent(q));
-  const groups = { all: '', get: 'Needed,Check,Ordered', onhand: 'On hand', installed: 'Installed' };
-  if (groups[filter]) qs.push('status=' + encodeURIComponent(groups[filter]));
-  const parts = await api('/parts?' + qs.join('&'));
-  const total = parts.filter((p) => ['Needed', 'Check', 'Ordered'].includes(p.status)).reduce((n, p) => n + (p.price || 0) * (p.qty || 1), 0);
-  const filtered = !!groups[filter] || (!car && !!carFilter);
-  const carName = (cars.find((c) => String(c.id) === carFilter) || {}).name || 'this vehicle';
-  const none = !filtered && !q ? 'No parts here yet.' : [
-    `No ${!car && carFilter === 'none' ? 'unassigned ' : ''}parts`,
-    { get: ' to get', onhand: ' on hand', installed: ' installed' }[filter] || '',
-    !car && carFilter && carFilter !== 'none' ? ' for ' + esc(carName) : '',
-    q ? ` matching “${esc(q)}”.` : '.',
-    filtered ? ' <button class="link" id="showAll">Show all</button>' : '',
-  ].join('');
-  el.innerHTML = `
-    <div class="spread" style="margin-bottom:12px">
-      <div class="row">
-        ${[['all', 'All'], ['get', 'To get'], ['onhand', 'On hand'], ['installed', 'Installed']].map(([k, l]) => `<button class="${k === filter ? 'primary' : ''}" data-f="${k}">${l}</button>`).join('')}
-        ${!car ? `<select id="carF">${options([['', 'All vehicles'], ['none', 'Not assigned'], ...cars.map((c) => [c.id, c.name])], carFilter)}</select>` : ''}
-        ${q ? `<span class="muted">matching “${esc(q)}” <a href="#/parts">clear</a></span>` : ''}
-      </div>
-      <div class="row"><a class="btn" href="api/export/parts.csv${qs.length ? '?' + qs.join('&') : ''}" title="Download as a spreadsheet">⬇ CSV</a><button id="addPart">＋ Add part</button><button class="primary" id="addPurchase">＋ Add purchase / receipt</button></div>
-    </div>
-    ${total ? `<p class="muted small">To get: <b>${money(total)}</b> at listed prices.</p>` : ''}
-    <div class="panel table-wrap" style="padding:0">${parts.length ? `<table id="partsTable"><thead><tr>
-      <th title="Installed">✓</th><th>Part</th>${car ? '' : '<th class="hide-sm">Vehicle</th>'}<th class="num">Qty</th><th>Status</th><th class="hide-sm">Installed at</th><th class="hide-sm">Installed on</th><th class="hide-sm">Location</th><th class="hide-sm">Bought</th><th></th></tr></thead><tbody>
-      ${parts.map((p) => `<tr data-pid="${p.id}" class="${p.status === 'Installed' ? 'installed' : ''}">
-        <td><input type="checkbox" class="inst" ${p.status === 'Installed' ? 'checked' : ''} title="Installed"></td>
-        <td><b>${esc(p.name)}</b><div class="small muted">${[esc(p.category), esc(p.brand), REF.features.catalog && /^\w+$/.test(normPn(p.part_number)) ? `<a href="#/catalog/part/${normPn(p.part_number)}">${esc(p.part_number)}</a>` : esc(p.part_number), p.project_title ? esc('for ' + p.project_title) : ''].filter(Boolean).join(' · ')}</div>${p.notes ? `<div class="small muted" title="${esc(p.notes)}">${esc(p.notes.length > 90 ? p.notes.slice(0, 90) + '…' : p.notes)}</div>` : ''}</td>
-        ${car ? '' : `<td class="small hide-sm">${esc(p.car || '—')}</td>`}
-        <td class="num"><input class="inline qty" inputmode="numeric" value="${p.qty ?? 1}" style="width:52px;text-align:right"></td>
-        <td><select class="status ${sCls(p.status)}">${options(REF.statuses, p.status)}</select></td>
-        <td class="hide-sm"><input class="inline mi" inputmode="numeric" value="${p.installed_mileage ?? ''}" placeholder="miles"></td>
-        <td class="hide-sm"><input class="inline idate" type="date" value="${esc(p.installed_date || '')}" style="width:140px"></td>
-        <td class="hide-sm"><input class="inline loc" value="${esc(p.location)}" placeholder="Garage > Shelf A"></td>
-        <td class="small hide-sm">${[esc(p.supplier), money(p.price), esc(p.purchased_date || '')].filter(Boolean).join(' · ')}${p.url ? ` <a href="${esc(p.url)}" target="_blank" rel="noopener">↗</a>` : ''}${p.document_id ? `<div><a href="${fileUrl({ id: p.document_id, original_name: p.document_file })}" target="_blank">receipt</a></div>` : ''}</td>
-        <td class="num"><button class="link edit">Edit</button></td></tr>`).join('')}
-    </tbody></table>` : `<div class="empty">${none}</div>`}</div>
-    ${carFilter === 'none' ? '<h2>Unassigned files</h2><div id="looseFiles"></div>' : ''}`;
+// ----- parts: a grid like a parts shop (photo, name, number), filtered by vehicle, tag, status and search -----
 
-  // filters go into the address, replaced rather than added so Back still leaves the page; the router draws it, so the last tap wins
-  const refilter = (next) => {
-    history.replaceState(null, '', `#${car ? '/car/' + car.id : ''}/parts${String(next) ? '?' + next : ''}`);
-    rerender();
+const STATUS_GROUPS = { all: '', get: 'Needed,Check,Ordered', onhand: 'On hand', installed: 'Installed' };
+const partIcon = (p) => svcIcon(`${(p.tags || []).join(' ')} ${p.name}`);
+const partHref = (p) => `#/part/${p.id}`;
+// the grid (with its filters) a part was opened from, for the part page's way back
+let partsBack = '';
+const partsFrom = () => partsBack || '#/parts';
+
+function partCard(p, showCar) {
+  const badge = p.status && p.status !== 'On hand' ? `<span class="pstat ${sCls(p.status)}">${esc(p.status)}</span>` : '';
+  return `<a class="pcard" href="${partHref(p)}">
+    <div class="pimg${p.photo ? '' : ' none'}">${p.photo ? `<img loading="lazy" src="${esc(p.photo)}" alt="">` : partIcon(p)}${badge}</div>
+    <div class="pbody"><div class="pname">${esc(p.name)}</div>
+      ${p.part_number ? `<div class="ppn">${esc(p.part_number)}</div>` : ''}
+      ${showCar ? `<div class="pcar">${esc(p.car || 'Not assigned')}</div>` : ''}</div></a>`;
+}
+
+async function partsSection(el, { car = null, params = new URLSearchParams() } = {}) {
+  const cars = (await api('/cars')).filter((c) => !c.archived || (car && c.id === car.id));
+  const st = { car: car ? String(car.id) : (params.get('car') || ''), status: params.get('status') || 'all',
+               tags: (params.get('tag') || '').split(',').filter(Boolean), q: params.get('q') || '' };
+  const scopeName = car ? car.name : (cars.find((c) => String(c.id) === st.car) || {}).name;
+  el.innerHTML = `
+    <div class="parts-head">
+      <form class="parts-search" id="pSearch" role="search"><input type="search" name="q" value="${esc(st.q)}" autocomplete="off"
+        placeholder="Search ${esc(scopeName || 'all parts')} by name or part number"></form>
+      <button id="addPart">＋ Part</button><button id="addPurchase" title="Several parts from one order, with its receipt">＋ Purchase</button>
+    </div>
+    ${car ? '' : `<div class="chips" id="carChips"></div>`}
+    <div class="chips" id="tagChips"></div>
+    <div class="spread parts-sub"><div class="chips small" id="statusChips"></div><span class="muted small" id="pCount"></span></div>
+    <div id="pGrid"></div>
+    <div id="looseFiles"></div>`;
+
+  // filters live in the address (replaced, so Back still leaves the page) and only the grid redraws
+  const sync = () => {
+    const p = new URLSearchParams();
+    if (!car && st.car) p.set('car', st.car);
+    if (st.status !== 'all') p.set('status', st.status);
+    if (st.tags.length) p.set('tag', st.tags.join(','));
+    if (st.q) p.set('q', st.q);
+    history.replaceState(null, '', `#${car ? '/car/' + car.id : ''}/parts${String(p) ? '?' + p : ''}`);
   };
-  const pick = (f) => { localStorage.setItem('partsFilter', f); return withParam(params, 'status', f); };
-  $$('[data-f]', el).forEach((b) => (b.onclick = () => refilter(pick(b.dataset.f))));
-  if (!car) $('#carF').onchange = (e) => refilter(withParam(params, 'car', e.target.value));
-  if ($('#showAll', el)) $('#showAll', el).onclick = () => refilter(withParam(pick('all'), 'car', ''));
-  $('#addPart').onclick = () => partDialog(null, cars, car);
-  $('#addPurchase').onclick = () => purchaseDialog(cars, car);
-  const reload = () => partsSection(el, { car, params });
-  $$('tr[data-pid]', el).forEach((tr) => {
-    const p = parts.find((x) => x.id === +tr.dataset.pid);
-    const save = async (vals, msg) => { await api('/parts/' + p.id, { method: 'PUT', json: vals }); if (msg) toast(msg); };
-    $('.inst', tr).onchange = async (e) => {
-      if (e.target.checked) {
-        const carMi = (cars.find((c) => c.id === p.car_id) || {}).mileage;
-        await save({ status: 'Installed', installed_mileage: p.installed_mileage ?? carMi ?? null, installed_date: p.installed_date || today() }, 'Marked installed');
-      } else {
-        const mi = $('.mi', tr).value.trim(), on = $('.idate', tr).value;
-        const lost = [mi && `mileage (${mi})`, on && `date (${on})`].filter(Boolean).join(' and ');
-        if (lost && !confirm(`Move ${p.name} back to on hand? Its install ${lost} will be cleared.`)) { e.target.checked = true; return; }
-        await save({ status: 'On hand', installed_mileage: null, installed_date: null }, 'Back to on hand');
-      }
+  let seq = 0;
+  const load = async () => {
+    const mine = ++seq;
+    const qs = new URLSearchParams();
+    if (st.car) qs.set('car_id', st.car);
+    if (STATUS_GROUPS[st.status]) qs.set('status', STATUS_GROUPS[st.status]);
+    if (st.tags.length) qs.set('tag', st.tags.join(','));
+    if (st.q) qs.set('q', st.q);
+    const [parts, tags] = await Promise.all([api('/parts?' + qs), api('/tags' + (st.car ? '?car_id=' + st.car : ''))]);
+    if (mine !== seq) return;
+    if (!car) {
+      const opts = [['', 'All'], ...cars.map((c) => [String(c.id), c.name]), ['none', 'Not assigned']];
+      $('#carChips', el).innerHTML = opts.map(([v, l]) => `<button type="button" data-car="${v}" class="${v === st.car ? 'active' : ''}">${esc(l)}</button>`).join('');
+    }
+    const used = tags.filter((t) => t.parts || st.tags.includes(t.name));
+    $('#tagChips', el).innerHTML = `<button type="button" data-tag="" class="${st.tags.length ? '' : 'active'}">All</button>`
+      + used.map((t) => `<button type="button" data-tag="${esc(t.name)}" class="${st.tags.includes(t.name) ? 'active' : ''}">${esc(t.name)}<span class="n">${t.parts}</span></button>`).join('')
+      + `<button type="button" class="ghost" id="editTags" title="Add, rename or remove tags">Edit tags</button>`;
+    $('#statusChips', el).innerHTML = [['all', 'Any status'], ['get', 'To get'], ['onhand', 'On hand'], ['installed', 'Installed']]
+      .map(([k, l]) => `<button type="button" data-status="${k}" class="${k === st.status ? 'active' : ''}">${l}</button>`).join('');
+    $('#pCount', el).innerHTML = `${parts.length} part${parts.length === 1 ? '' : 's'} · <a href="api/export/parts.csv?${qs}" title="Download these as a spreadsheet">CSV</a>`;
+    const filtered = st.status !== 'all' || st.tags.length || st.q || (!car && st.car);
+    $('#pGrid', el).innerHTML = parts.length ? `<div class="pgrid">${parts.map((p) => partCard(p, !car && !st.car)).join('')}</div>`
+      : `<div class="empty">${filtered ? 'No parts match. <button class="link" id="pClear">Clear filters</button>' : 'No parts here yet.'}</div>`;
+    if ($('#pClear', el)) $('#pClear', el).onclick = () => { Object.assign(st, { status: 'all', tags: [], q: '', car: car ? st.car : '' }); $('#pSearch', el).q.value = ''; refresh(); };
+    $('#editTags', el).onclick = () => tagsDialog(refresh);
+    const loose = $('#looseFiles', el);
+    if (st.car === 'none' && !loose.dataset.shown) {  // files with no vehicle live here too
+      loose.dataset.shown = '1';
+      loose.innerHTML = '<h2>Unassigned files</h2><div></div>';
+      await documentsTab($('div', loose), null);
+    } else if (st.car !== 'none') { loose.innerHTML = ''; delete loose.dataset.shown; }
+  };
+  const refresh = () => { sync(); return load(); };
+  el.onclick = (e) => {
+    if (e.target.closest('.pcard')) { partsBack = location.hash; return; }
+    const b = e.target.closest('button[data-car],button[data-tag],button[data-status]');
+    if (!b) return;
+    if (b.dataset.car !== undefined) { st.car = b.dataset.car; st.tags = []; }
+    else if (b.dataset.status !== undefined) st.status = b.dataset.status;
+    else if (!b.dataset.tag) st.tags = [];
+    else st.tags = st.tags.includes(b.dataset.tag) ? st.tags.filter((t) => t !== b.dataset.tag) : [...st.tags, b.dataset.tag];
+    refresh();
+  };
+  let typing;
+  const form = $('#pSearch', el);
+  form.onsubmit = (e) => { e.preventDefault(); clearTimeout(typing); st.q = form.q.value.trim(); refresh(); form.q.blur(); };
+  form.q.oninput = () => { clearTimeout(typing); typing = setTimeout(() => { st.q = form.q.value.trim(); refresh(); }, 250); };
+  $('#addPart', el).onclick = () => partDialog(null, cars, car || cars.find((c) => String(c.id) === st.car));
+  $('#addPurchase', el).onclick = () => purchaseDialog(cars, car || cars.find((c) => String(c.id) === st.car));
+  await load();
+}
+
+// Add, rename (renaming onto another tag merges them) or remove tags.
+async function tagsDialog(done) {
+  const tags = await api('/tags');
+  const form = openDialog('Tags', `
+    <p class="muted small">Tags group parts by area of the car. Tap a name to rename it.</p>
+    <div class="tag-edit">${tags.map((t) => `<div class="row" data-tid="${t.id}"><input value="${esc(t.name)}" data-orig="${esc(t.name)}" aria-label="Tag name">
+      <span class="muted small">${t.parts} part${t.parts === 1 ? '' : 's'}</span><button type="button" class="link danger del">Remove</button></div>`).join('')}</div>
+    <label class="small muted" style="display:block;margin-top:12px">New tag<input name="newtag" placeholder="e.g. Wheels &amp; Tires"></label>`,
+  async (data, f) => {
+    for (const row of $$('[data-tid]', f)) {
+      const inp = $('input', row);
+      if (row.dataset.gone) await api('/tags/' + row.dataset.tid, { method: 'DELETE' });
+      else if (inp.value.trim() && inp.value.trim() !== inp.dataset.orig) await api('/tags/' + row.dataset.tid, { method: 'PUT', json: { name: inp.value.trim() } });
+    }
+    if (data.newtag.trim()) await api('/tags', { json: { name: data.newtag.trim() } });
+    toast('Tags saved');
+    done();
+  });
+  $$('.del', form).forEach((b) => (b.onclick = () => {
+    const row = b.closest('[data-tid]');
+    const n = $('.muted', row).textContent;
+    if (!row.dataset.gone && n !== '0 parts' && !confirm(`Remove “${$('input', row).dataset.orig}”? It comes off ${n}.`)) return;
+    row.dataset.gone = row.dataset.gone ? '' : '1';
+    row.classList.toggle('gone', !!row.dataset.gone);
+    b.textContent = row.dataset.gone ? 'Undo' : 'Remove';
+  }));
+}
+
+function fact(label, value) {
+  return value === '' || value == null ? '' : `<dt>${label}</dt><dd>${value}</dd>`;
+}
+
+// One part, like a product page: photos on one side, what matters on the other.
+async function partPage(id) {
+  const [p, cars, allTags] = await Promise.all([api('/parts/' + id), api('/cars'), api('/tags')]);
+  const carObj = cars.find((c) => c.id === p.car_id);
+  const photos = p.photos || [];
+  let shown = 0;
+  const search = [p.brand, p.part_number, p.part_number ? '' : p.name, p.part_number ? '' : (carObj || {}).name].filter(Boolean).join(' ');
+  const installed = p.status === 'Installed';
+  const domain = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+  const catalogPn = REF.features && REF.features.catalog && /^\w+$/.test(normPn(p.part_number)) ? normPn(p.part_number) : '';
+  view.innerHTML = `
+    <div class="small"><a href="${esc(partsFrom())}">‹ Parts</a>${carObj ? ` · <a href="#/car/${carObj.id}/parts">${esc(carObj.name)}</a>` : ''}</div>
+    <div class="pdetail">
+      <div class="pgallery">
+        <div class="pmain${photos.length ? '' : ' none'}" id="pMain">${photos.length ? `<img src="${esc(photos[0].url)}" alt="${esc(p.name)}">` : partIcon(p)}</div>
+        ${photos.length > 1 ? `<div class="pthumbs">${photos.map((ph, i) => `<button type="button" data-i="${i}" class="${i ? '' : 'active'}"><img src="${esc(ph.url)}" alt=""></button>`).join('')}</div>` : ''}
+        <div class="psrc small muted" id="pSrc"></div>
+        <div class="row pphoto-actions"><button id="addPhoto">＋ Photo</button><button id="webPhoto">From a link</button>
+          <a class="btn" target="_blank" rel="noopener" href="https://www.google.com/search?tbm=isch&amp;q=${encodeURIComponent(search || p.name)}">Google Images ↗</a>
+          ${photos.length ? '<button class="link" id="photoMore">Photo options</button>' : ''}</div>
+        <input type="file" id="photoFile" accept="image/*" hidden>
+      </div>
+      <div class="pinfo">
+        <div class="muted small">${esc(carObj ? carObj.name : 'Not assigned to a vehicle')}</div>
+        <h1>${esc(p.name)}</h1>
+        ${p.part_number ? `<div class="ppn-big"><span>${esc(p.part_number)}</span> <button class="link" id="copyPn">Copy</button></div>` : ''}
+        <div class="row pstatus">
+          <select class="status ${sCls(p.status)}" id="pStatus" aria-label="Status">${options(REF.statuses, p.status)}</select>
+          ${installed ? '<button id="unInstall">Back to on hand</button>' : '<button class="primary" id="doInstall">Mark installed</button>'}
+        </div>
+        <div class="tagrow" id="tagRow">${(p.tags || []).map((t) => `<span class="tag">${esc(t)}<button type="button" data-untag="${esc(t)}" aria-label="Remove tag ${esc(t)}">×</button></span>`).join('')}
+          <form id="tagAdd" class="tag add"><input name="t" list="tagList" placeholder="＋ tag" aria-label="Add a tag"></form>
+          <datalist id="tagList">${allTags.filter((t) => !(p.tags || []).includes(t.name)).map((t) => `<option value="${esc(t.name)}">`).join('')}</datalist></div>
+        <dl class="facts">
+          ${fact('Brand', esc(p.brand))}
+          ${fact('Quantity', p.qty != null && p.qty !== 1 ? esc(p.qty) : '')}
+          ${fact('Ordered', [p.purchased_date ? esc(p.purchased_date) : '', p.supplier ? 'from ' + esc(p.supplier) : '', p.order_ref ? '#' + esc(p.order_ref) : ''].filter(Boolean).join(' · '))}
+          ${fact('Price', p.price != null ? money(p.price) + (p.qty > 1 ? ' each' : '') : '')}
+          ${fact('Installed', installed ? [p.installed_date ? esc(p.installed_date) : '', p.installed_mileage != null ? num(p.installed_mileage) + ' mi' : ''].filter(Boolean).join(' · ') || 'Yes' : '')}
+          ${fact('Used in', p.service_title ? esc(p.service_title) + (p.service_date ? ` (${esc(p.service_date)})` : '') : '')}
+          ${fact('Project', esc(p.project_title || ''))}
+          ${fact('Stored', esc(p.location))}
+          ${fact('Receipt', p.document_id ? `<a href="${fileUrl({ id: p.document_id, original_name: p.document_file })}" target="_blank">${esc(p.document_title || 'Open')}</a>` : '')}
+          ${fact('Link', p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(domain(p.url) || 'Open')} ↗</a>` : '')}
+          ${fact('Catalog', catalogPn ? `<a href="#/catalog/part/${catalogPn}">Where it's used</a>` : '')}
+        </dl>
+        ${p.notes ? `<div class="pnotes">${esc(p.notes)}</div>` : ''}
+        <div class="row" style="margin-top:16px"><button id="editPart">Edit details</button></div>
+      </div>
+    </div>`;
+
+  const showPhoto = (i) => {
+    shown = i;
+    const ph = photos[i];
+    if (!ph) return;
+    $('#pMain img').src = ph.url;
+    $$('.pthumbs button').forEach((b) => b.classList.toggle('active', +b.dataset.i === i));
+    $('#pSrc').innerHTML = ph.source === 'web' && (ph.page_url || ph.source_url)
+      ? `Picture from <a href="${esc(ph.page_url || ph.source_url)}" target="_blank" rel="noopener">${esc(domain(ph.page_url || ph.source_url))}</a>` : (ph.source === 'own' ? 'Your photo' : '');
+  };
+  showPhoto(0);
+  $$('.pthumbs button').forEach((b) => (b.onclick = () => showPhoto(+b.dataset.i)));
+  if (photos.length) $('#pMain img').onclick = () => window.open(photos[shown].url, '_blank');
+  const reload = () => partPage(id);
+  const save = async (vals, msg) => { await api('/parts/' + id, { method: 'PUT', json: vals }); if (msg) toast(msg); reload(); };
+  if ($('#copyPn')) $('#copyPn').onclick = async () => { try { await navigator.clipboard.writeText(p.part_number); toast('Copied'); } catch (e) { toast(p.part_number); } };
+  $('#pStatus').onchange = (e) => save({ status: e.target.value }, 'Status saved');
+  if ($('#doInstall')) $('#doInstall').onclick = () => installDialog(p, carObj, reload);
+  if ($('#unInstall')) $('#unInstall').onclick = () => {
+    const lost = [p.installed_mileage != null && `mileage (${num(p.installed_mileage)})`, p.installed_date && `date (${p.installed_date})`].filter(Boolean).join(' and ');
+    if (lost && !confirm(`Move ${p.name} back to on hand? Its install ${lost} will be cleared.`)) return;
+    save({ status: 'On hand', installed_mileage: null, installed_date: null }, 'Back to on hand');
+  };
+  $$('[data-untag]').forEach((b) => (b.onclick = async () => { await api(`/parts/${id}/tags`, { method: 'PUT', json: { remove: [b.dataset.untag] } }); reload(); }));
+  $('#tagAdd').onsubmit = async (e) => {
+    e.preventDefault();
+    const t = e.target.t.value.trim();
+    if (!t) return;
+    await api(`/parts/${id}/tags`, { method: 'PUT', json: { add: [t] } });
+    reload();
+  };
+  $('#tagAdd').t.onchange = (e) => { if (allTags.some((t) => t.name === e.target.value)) $('#tagAdd').requestSubmit(); };
+  $('#editPart').onclick = () => partDialog(p, cars, carObj);
+  $('#addPhoto').onclick = () => $('#photoFile').click();
+  $('#photoFile').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const btn = $('#addPhoto');
+    btn.disabled = true;
+    try {
+      const fd = new FormData();
+      await attachFile(fd, 'photo', file, 'photo', (t) => (btn.textContent = t));
+      btn.textContent = 'Saving…';
+      await api(`/parts/${id}/photos`, { method: 'POST', body: fd });
+      toast('Photo added');
+      reload();
+    } catch (err) { toast(err.message, true); btn.disabled = false; btn.textContent = '＋ Photo'; }
+  };
+  $('#webPhoto').onclick = () => openDialog('Photo from a link', `
+    <p class="muted small">Open <b>Google Images</b>, pick a picture, then right-click it (or long-press on a phone) and choose
+      <i>Copy image address</i>. Paste it here.</p>
+    <label class="small muted" style="display:block">Picture address<input name="url" type="url" required placeholder="https://…/picture.jpg"></label>
+    <label class="small muted" style="display:block;margin-top:10px">Page it's on (optional)<input name="page_url" type="url" placeholder="https://"></label>`,
+  async (data, f, okText) => {
+    okText('Downloading…');
+    await api(`/parts/${id}/photos`, { json: { url: data.url.trim(), page_url: data.page_url.trim(), main: true } });
+    toast('Photo added');
+    reload();
+  }, { ok: 'Add photo' });
+  if ($('#photoMore')) $('#photoMore').onclick = () => {
+    const ph = photos[shown];
+    const f = openDialog('Photo options', `<div class="pmain small-prev"><img src="${esc(ph.url)}" alt=""></div>
+      <div class="row" style="margin-top:12px">${shown ? '<button type="button" id="mkMain">Use as main photo</button>' : '<span class="muted small">This is the main photo.</span>'}
+      <button type="button" class="danger" id="rmPhoto">Delete photo</button></div>`, async () => {}, { ok: 'Done' });
+    if ($('#mkMain', f)) $('#mkMain', f).onclick = async () => { await api(`/part-photos/${ph.id}/main`, { method: 'POST', json: {} }); $('#dlg').close(); reload(); };
+    $('#rmPhoto', f).onclick = async () => {
+      if (!confirm('Delete this photo?')) return;
+      await api(`/part-photos/${ph.id}`, { method: 'DELETE' });
+      $('#dlg').close();
       reload();
     };
-    $('.status', tr).onchange = async (e) => { await save({ status: e.target.value }, 'Status saved'); reload(); };
-    $('.qty', tr).onchange = (e) => save({ qty: e.target.value }, 'Saved');
-    $('.mi', tr).onchange = (e) => save({ installed_mileage: e.target.value }, 'Mileage saved');
-    $('.idate', tr).onchange = (e) => save({ installed_date: e.target.value }, 'Saved');
-    $('.loc', tr).onchange = (e) => save({ location: e.target.value }, 'Location saved');
-    $('.edit', tr).onclick = () => partDialog(p, cars, car);
-  });
-  if (carFilter === 'none') await documentsTab($('#looseFiles', el), null);
+  };
+}
+
+// Mark a part installed: when and at what mileage (defaults: today, the vehicle's odometer).
+function installDialog(p, car, done) {
+  openDialog(`Installed: ${p.name}`, `<div class="form">
+      <label>Installed on<input type="date" name="installed_date" value="${esc(p.installed_date || today())}"></label>
+      <label>At (miles)<input name="installed_mileage" inputmode="numeric" value="${esc(p.installed_mileage ?? (car && car.mileage) ?? '')}"></label></div>`,
+  async (data) => {
+    await api('/parts/' + p.id, { method: 'PUT', json: { status: 'Installed', ...data } });
+    toast('Marked installed');
+    done();
+  }, { ok: 'Mark installed' });
 }
 
 function withParam(params, k, v) {
@@ -950,7 +1132,7 @@ function partDialog(p, cars, car) {
   const form = openDialog(p ? 'Edit part' : 'Add part', `
     <div class="form">
       <label class="wide">Name<input name="name" required value="${esc(v.name || '')}" placeholder="e.g. Thermostat"></label>
-      <label>Category<input name="category" value="${esc(v.category || '')}" placeholder="Engine, Brakes…"></label>
+      <label>Tags<input name="tags" value="${esc((v.tags || []).join(', '))}" placeholder="Engine, Brakes…"></label>
       <label>Part number<input name="part_number" value="${esc(v.part_number || '')}"></label>
       <label>Brand<input name="brand" value="${esc(v.brand || '')}"></label>
       <label>Vehicle<select name="car_id">${options(cars.map((c) => [c.id, c.name]), v.car_id, 'Not assigned')}</select></label>
@@ -968,15 +1150,22 @@ function partDialog(p, cars, car) {
     </div>
     ${p ? '<button type="button" class="danger" id="delPart">Delete part</button>' : ''}`,
   async (data) => {
+    data.tags = data.tags.split(',').map((t) => t.trim()).filter(Boolean);
     if (p) await api('/parts/' + p.id, { method: 'PUT', json: data });
-    else await api('/parts', { json: data });
+    else {
+      const r = await api('/parts', { json: data });
+      toast('Part added');
+      location.hash = `#/part/${r.id}`;  // straight to it, to add a photo
+      return;
+    }
     toast('Part saved');
     rerender();
   });
   if (p) $('#delPart', form).onclick = async () => {
-    if (!confirm(`Delete ${p.name}?`)) return;
+    if (!confirm(`Delete ${p.name}? Its photos go with it.`)) return;
     await deleteInDialog('/parts/' + p.id);
-    rerender();
+    if (location.hash.startsWith('#/part/')) location.hash = partsFrom();
+    else rerender();
   };
 }
 
@@ -1013,8 +1202,8 @@ function purchaseDialog(cars, car) {
 }
 
 async function allPartsPage(params) {
-  $('#searchBox').value = params.get('q') || '';
-  view.innerHTML = '<h1>All parts</h1><div id="tab"></div>';
+  $('#searchBox').value = '';
+  view.innerHTML = '<h1>Parts</h1><div id="tab"></div>';
   await partsSection($('#tab'), { params });
 }
 
