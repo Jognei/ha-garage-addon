@@ -98,7 +98,7 @@ function openDialog(title, html, onSubmit, { ok = 'Save', wide = false } = {}) {
   $('#dlgTitle').textContent = title;
   $('#dlgBody').innerHTML = html;
   const okBtn = $('#dlgOk'), errLine = $('#dlgErr');
-  okBtn.textContent = ok; okBtn.disabled = false;
+  okBtn.textContent = ok; okBtn.disabled = false; okBtn.hidden = !ok;  // no label: a list of choices, no OK
   errLine.textContent = '';
   dlg.style.width = wide ? 'min(1000px, calc(100vw - 24px))' : '';
   const form = $('#dlgForm');
@@ -878,16 +878,20 @@ async function partsSection(el, { car = null, params = new URLSearchParams() } =
   const cars = (await api('/cars')).filter((c) => !c.archived || (car && c.id === car.id));
   const st = { car: car ? String(car.id) : (params.get('car') || ''), status: params.get('status') || 'all',
                tags: (params.get('tag') || '').split(',').filter(Boolean), q: params.get('q') || '' };
-  const scopeName = car ? car.name : (cars.find((c) => String(c.id) === st.car) || {}).name;
+  const carOpts = [['', 'All vehicles'], ...cars.map((c) => [String(c.id), c.name]), ['none', 'Not assigned']];
+  const statusOpts = [['all', 'Any status'], ['get', 'To get'], ['onhand', 'On hand'], ['installed', 'Installed']];
+  // one quiet row: pop-up menus that darken only while they filter, the count, and a single ＋
   el.innerHTML = `
-    <div class="parts-head">
-      <form class="parts-search" id="pSearch" role="search"><input type="search" name="q" value="${esc(st.q)}" autocomplete="off"
-        placeholder="Search ${esc(scopeName || 'all parts')} by name or part number"></form>
-      <button id="addPart">＋ Part</button><button id="addPurchase" title="Several parts from one order, with its receipt">＋ Purchase</button>
+    <form class="parts-search" id="pSearch" role="search"><input type="search" name="q" value="${esc(st.q)}" autocomplete="off"
+      placeholder="Search ${esc(car ? car.name : 'parts')}" aria-label="Search parts by name or part number"></form>
+    <div class="pbar">
+      ${car ? '' : `<select class="popup" id="pCar" aria-label="Vehicle">${options(carOpts, st.car)}</select>`}
+      <select class="popup" id="pStatus" aria-label="Status">${options(statusOpts, st.status)}</select>
+      <button type="button" class="popup" id="pTags" aria-haspopup="dialog">Tags</button>
+      <span class="pcount" id="pCount"></span>
+      <button type="button" class="round" id="pAdd" aria-label="Add">＋</button>
     </div>
-    ${car ? '' : `<div class="chips" id="carChips"></div>`}
-    <div class="chips" id="tagChips"></div>
-    <div class="spread parts-sub"><div class="chips small" id="statusChips"></div><span class="muted small" id="pCount"></span></div>
+    <div class="ptagsel" id="pTagSel"></div>
     <div id="pGrid"></div>
     <div id="looseFiles"></div>`;
 
@@ -900,7 +904,7 @@ async function partsSection(el, { car = null, params = new URLSearchParams() } =
     if (st.q) p.set('q', st.q);
     history.replaceState(null, '', `#${car ? '/car/' + car.id : ''}/parts${String(p) ? '?' + p : ''}`);
   };
-  let seq = 0;
+  let seq = 0, tags = [], csv = '';
   const load = async () => {
     const mine = ++seq;
     const qs = new URLSearchParams();
@@ -908,24 +912,27 @@ async function partsSection(el, { car = null, params = new URLSearchParams() } =
     if (STATUS_GROUPS[st.status]) qs.set('status', STATUS_GROUPS[st.status]);
     if (st.tags.length) qs.set('tag', st.tags.join(','));
     if (st.q) qs.set('q', st.q);
-    const [parts, tags] = await Promise.all([api('/parts?' + qs), api('/tags' + (st.car ? '?car_id=' + st.car : ''))]);
+    const [parts, t] = await Promise.all([api('/parts?' + qs), api('/tags' + (st.car ? '?car_id=' + st.car : ''))]);
     if (mine !== seq) return;
-    if (!car) {
-      const opts = [['', 'All'], ...cars.map((c) => [String(c.id), c.name]), ['none', 'Not assigned']];
-      $('#carChips', el).innerHTML = opts.map(([v, l]) => `<button type="button" data-car="${v}" class="${v === st.car ? 'active' : ''}">${esc(l)}</button>`).join('');
-    }
-    const used = tags.filter((t) => t.parts || st.tags.includes(t.name));
-    $('#tagChips', el).innerHTML = `<button type="button" data-tag="" class="${st.tags.length ? '' : 'active'}">All</button>`
-      + used.map((t) => `<button type="button" data-tag="${esc(t.name)}" class="${st.tags.includes(t.name) ? 'active' : ''}">${esc(t.name)}<span class="n">${t.parts}</span></button>`).join('')
-      + `<button type="button" class="ghost" id="editTags" title="Add, rename or remove tags">Edit tags</button>`;
-    $('#statusChips', el).innerHTML = [['all', 'Any status'], ['get', 'To get'], ['onhand', 'On hand'], ['installed', 'Installed']]
-      .map(([k, l]) => `<button type="button" data-status="${k}" class="${k === st.status ? 'active' : ''}">${l}</button>`).join('');
-    $('#pCount', el).innerHTML = `${parts.length} part${parts.length === 1 ? '' : 's'} · <a href="api/export/parts.csv?${qs}" title="Download these as a spreadsheet">CSV</a>`;
+    tags = t;
+    csv = 'api/export/parts.csv?' + qs;
+    if (!car) $('#pCar', el).classList.toggle('on', !!st.car);
+    $('#pStatus', el).classList.toggle('on', st.status !== 'all');
+    const tb = $('#pTags', el);
+    tb.textContent = st.tags.length === 1 ? st.tags[0] : st.tags.length ? `${st.tags.length} tags` : 'Tags';
+    tb.classList.toggle('on', st.tags.length > 0);
+    $('#pTagSel', el).innerHTML = st.tags.length > 1 ? st.tags.map((x) => `<span class="tag">${esc(x)}<button type="button" data-untag="${esc(x)}" aria-label="Stop filtering by ${esc(x)}">×</button></span>`).join('') : '';
+    $('#pCount', el).textContent = `${parts.length} part${parts.length === 1 ? '' : 's'}`;
     const filtered = st.status !== 'all' || st.tags.length || st.q || (!car && st.car);
     $('#pGrid', el).innerHTML = parts.length ? `<div class="pgrid">${parts.map((p) => partCard(p, !car && !st.car)).join('')}</div>`
       : `<div class="empty">${filtered ? 'No parts match. <button class="link" id="pClear">Clear filters</button>' : 'No parts here yet.'}</div>`;
-    if ($('#pClear', el)) $('#pClear', el).onclick = () => { Object.assign(st, { status: 'all', tags: [], q: '', car: car ? st.car : '' }); $('#pSearch', el).q.value = ''; refresh(); };
-    $('#editTags', el).onclick = () => tagsDialog(refresh);
+    if ($('#pClear', el)) $('#pClear', el).onclick = () => {
+      Object.assign(st, { status: 'all', tags: [], q: '', car: car ? st.car : '' });
+      $('#pSearch', el).q.value = '';
+      if (!car) $('#pCar', el).value = '';
+      $('#pStatus', el).value = 'all';
+      refresh();
+    };
     const loose = $('#looseFiles', el);
     if (st.car === 'none' && !loose.dataset.shown) {  // files with no vehicle live here too
       loose.dataset.shown = '1';
@@ -936,21 +943,48 @@ async function partsSection(el, { car = null, params = new URLSearchParams() } =
   const refresh = () => { sync(); return load(); };
   el.onclick = (e) => {
     if (e.target.closest('.pcard')) { partsBack = location.hash; return; }
-    const b = e.target.closest('button[data-car],button[data-tag],button[data-status]');
-    if (!b) return;
-    if (b.dataset.car !== undefined) { st.car = b.dataset.car; st.tags = []; }
-    else if (b.dataset.status !== undefined) st.status = b.dataset.status;
-    else if (!b.dataset.tag) st.tags = [];
-    else st.tags = st.tags.includes(b.dataset.tag) ? st.tags.filter((t) => t !== b.dataset.tag) : [...st.tags, b.dataset.tag];
-    refresh();
+    const u = e.target.closest('[data-untag]');
+    if (u && u.closest('#pTagSel')) { st.tags = st.tags.filter((x) => x !== u.dataset.untag); refresh(); }
   };
+  if (!car) $('#pCar', el).onchange = (e) => { st.car = e.target.value; st.tags = []; refresh(); };
+  $('#pStatus', el).onchange = (e) => { st.status = e.target.value; refresh(); };
+  $('#pTags', el).onclick = () => tagPicker(tags, st.tags, (picked) => { st.tags = picked; refresh(); }, () => tagsDialog(refresh));
   let typing;
   const form = $('#pSearch', el);
   form.onsubmit = (e) => { e.preventDefault(); clearTimeout(typing); st.q = form.q.value.trim(); refresh(); form.q.blur(); };
   form.q.oninput = () => { clearTimeout(typing); typing = setTimeout(() => { st.q = form.q.value.trim(); refresh(); }, 250); };
-  $('#addPart', el).onclick = () => partDialog(null, cars, car || cars.find((c) => String(c.id) === st.car));
-  $('#addPurchase', el).onclick = () => purchaseDialog(cars, car || cars.find((c) => String(c.id) === st.car));
+  const forCar = () => car || cars.find((c) => String(c.id) === st.car);
+  $('#pAdd', el).onclick = () => actionSheet('Add', [
+    ['part', 'Part', 'One part, then add its photo'],
+    ['purchase', 'Purchase', 'Several parts from one order, with its receipt'],
+    ['csv', 'Export list', 'These parts as a spreadsheet (CSV)']], (k) => {
+    if (k === 'part') partDialog(null, cars, forCar());
+    else if (k === 'purchase') purchaseDialog(cars, forCar());
+    else location.href = csv;
+  });
   await load();
+}
+
+// A short list of choices in the dialog (no Save button): picking one closes it and runs onPick(key).
+function actionSheet(title, items, onPick) {
+  const form = openDialog(title, `<div class="sheet-list">${items.map(([k, label, hint]) => `<button type="button" data-k="${k}">
+    <b>${esc(label)}</b>${hint ? `<span class="muted small">${esc(hint)}</span>` : ''}</button>`).join('')}</div>`, async () => {}, { ok: '' });
+  $$('[data-k]', form).forEach((b) => (b.onclick = () => { $('#dlg').close(); onPick(b.dataset.k); }));
+  return form;
+}
+
+// Tags to filter by, as a checklist (any of the ticked ones), with the way to edit the tag list.
+function tagPicker(tags, picked, onDone, onEdit) {
+  const list = tags.filter((t) => t.parts || picked.includes(t.name));
+  const form = openDialog('Filter by tag', `
+    <div class="picklist">${list.length ? list.map((t) => `<label><span>${esc(t.name)} <span class="muted small">${t.parts}</span></span>
+      <input type="checkbox" value="${esc(t.name)}" ${picked.includes(t.name) ? 'checked' : ''}><i aria-hidden="true">✓</i></label>`).join('')
+      : '<p class="muted">No tags on these parts yet.</p>'}</div>
+    <div class="row" style="margin-top:12px"><button type="button" class="link" id="tpClear">Clear</button><span style="flex:1"></span>
+      <button type="button" class="link" id="tpEdit">Edit tags…</button></div>`,
+  async (_, f) => onDone($$('input:checked', f).map((i) => i.value)), { ok: 'Done' });
+  $('#tpClear', form).onclick = () => $$('input', form).forEach((i) => (i.checked = false));
+  $('#tpEdit', form).onclick = () => { $('#dlg').close(); onEdit(); };
 }
 
 // Add, rename (renaming onto another tag merges them) or remove tags.

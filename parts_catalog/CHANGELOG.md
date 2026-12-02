@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.62
+
+- Parts filters are one quiet row instead of rows of pills: Vehicle, Status and Tags menus (Tags opens a checklist,
+  with Edit tags in it), the count, and one ＋ for adding a part or a purchase or exporting the list. A menu turns
+  dark only while it's filtering.
+
 ## 1.0.61
 
 - Parts grid: each card's name area is coloured by status (Needed red, Check amber, Ordered blue, On hand green,
