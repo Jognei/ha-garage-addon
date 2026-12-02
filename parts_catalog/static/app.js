@@ -865,11 +865,11 @@ const partHref = (p) => `#/part/${p.id}`;
 let partsBack = '';
 const partsFrom = () => partsBack || '#/parts';
 
+// The card's text area takes its status colour (Needed red, Check amber, Ordered blue, On hand green, Installed grey).
 function partCard(p, showCar) {
-  const badge = p.status && p.status !== 'On hand' ? `<span class="pstat ${sCls(p.status)}">${esc(p.status)}</span>` : '';
-  return `<a class="pcard" href="${partHref(p)}">
-    <div class="pimg${p.photo ? '' : ' none'}">${p.photo ? `<img loading="lazy" src="${esc(p.photo)}" alt="">` : partIcon(p)}${badge}</div>
-    <div class="pbody"><div class="pname">${esc(p.name)}</div>
+  return `<a class="pcard ${sCls(p.status)}" href="${partHref(p)}">
+    <div class="pimg${p.photo ? '' : ' none'}">${p.photo ? `<img loading="lazy" src="${esc(p.photo)}" alt="">` : partIcon(p)}</div>
+    <div class="pbody"><div class="pst">${esc(p.status || '')}</div><div class="pname">${esc(p.name)}</div>
       ${p.part_number ? `<div class="ppn">${esc(p.part_number)}</div>` : ''}
       ${showCar ? `<div class="pcar">${esc(p.car || 'Not assigned')}</div>` : ''}</div></a>`;
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.61
+
+- Parts grid: each card's name area is coloured by status (Needed red, Check amber, Ordered blue, On hand green,
+  Installed grey) with the status written on it, instead of a small label on the photo.
+
 ## 1.0.59
 
 - Part photos: a picture of the same kind of part (not that exact one) is labelled "Similar part" on the part's
