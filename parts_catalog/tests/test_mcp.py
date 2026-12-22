@@ -112,6 +112,16 @@ class McpTest(unittest.TestCase):
         self.assertEqual(r["notes"], "Bought used\nNew clutch")
         self.assertEqual(self.tool("get_vehicle", vehicle="wagon")[0]["notes"], "Bought used\nNew clutch")
 
+    def test_agents_record_a_purchase(self):
+        day = lambda n: (dt.date.today() - dt.timedelta(days=n)).isoformat()
+        cid = self.c.post("/api/cars", json={"name": "Green Coupe", "mileage": 9000}).get_json()["id"]
+        r, bad = self.tool("set_purchase", vehicle="coupe", date=day(100), mileage=8000, seller="A neighbor", own_miles=True)
+        self.assertFalse(bad, r)
+        self.assertEqual((r["mileage"], r["since_purchase"]["miles"]), (8000, 1000))
+        r, _ = self.tool("set_purchase", vehicle="coupe", price=4000)
+        self.assertEqual((r["price"], r["date"], r["seller"]), (4000, day(100), "A neighbor"))
+        self.assertTrue(self.tool("set_purchase", vehicle="coupe", mileage=9500)[1])
+
     def test_log_service_mileage_defaults_to_the_odometer_only_for_today(self):
         cid = self.c.post("/api/cars", json={"name": "Grey Hatchback", "mileage": 42000}).get_json()["id"]
         for date, used in ((None, 42000), (dt.date.today().isoformat(), 42000), ("2025-03-01", None)):

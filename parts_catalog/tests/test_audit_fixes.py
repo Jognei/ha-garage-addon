@@ -581,6 +581,40 @@ class AuditFixesTest(unittest.TestCase):
         self.assertEqual(est("DEMO-PACE-TRIP", [(300, 10000), (20, 18500), (0, 20000)]), ago(-60))
         self.assertEqual(est("DEMO-PACE-PARKED", [(300, 10000), (100, 20000), (60, 20000)]), ago(-48))
 
+    def test_miles_since_the_purchase(self):
+        cid = self.car("DEMO-BOUGHT")
+        for days, m in ((300, 13000), (200, 14000), (100, 17000), (0, 20000)):
+            self.c.post(f"/api/cars/{cid}/mileage", json={"mileage": m, "date": ago(days)})
+        put = lambda **b: self.c.put(f"/api/cars/{cid}", json=b)
+        car = lambda: self.c.get(f"/api/cars/{cid}").get_json()
+        miles = lambda: self.c.get(f"/api/cars/{cid}/mileage").get_json()
+        self.assertIsNone(miles()["since_purchase"])
+        for bad in ({"purchased_mileage": 14100}, {"purchased_date": ago(-3)}, {"purchased_date": ago(190), "purchased_mileage": 13500},
+                    {"purchased_date": ago(190), "purchased_mileage": 17500}):
+            self.assertEqual(put(**bad).status_code, 400, bad)
+        self.assertIsNone(car()["purchased_date"])
+        self.assertEqual(put(purchased_date=ago(190), purchased_mileage="14,200", purchase_price="$5,500", purchased_from="A neighbor").status_code, 200)
+        r = miles()
+        self.assertEqual((r["yearly"]["per_year"], r["yearly"].get("own")), (8500, None))  # all miles, until it's switched
+        self.assertEqual([x["mileage"] for x in r["readings"] if x["source"] == "purchase"], [14200])
+        put(own_miles=True)
+        y = car()["yearly"]
+        self.assertEqual((y["own"], y["miles"], y["days"], y["per_year"]), (True, 5800, 190, 11100))
+        self.assertEqual(miles()["all"]["per_year"], 8500)
+        put(purchased_mileage=14100)  # moves its reading instead of adding one
+        self.assertEqual([x["mileage"] for x in miles()["readings"]], [20000, 17000, 14100, 14000, 13000])
+        self.assertEqual(car()["mileage"], 20000)
+        rows = self.c.get(f"/api/cars/{cid}/export/services.csv").get_data(as_text=True)
+        self.assertIn(f"{ago(190)},14100,Purchased,,5500.0,,From A neighbor", rows)
+        put(purchased_mileage=None)  # not known: counted from the first reading after it
+        self.assertEqual(miles()["since_purchase"]["miles"], 3000)
+        put(purchased_date=None, purchase_price=None, purchased_from="", own_miles=False)
+        self.assertEqual((len(miles()["readings"]), miles()["since_purchase"]), (4, None))
+        # bought today: the purchase sets the odometer
+        new = self.c.post("/api/cars", json={"name": "DEMO-BOUGHT-NEW", "purchased_date": ago(0), "purchased_mileage": 50000, "own_miles": True}).get_json()["id"]
+        c = self.c.get(f"/api/cars/{new}").get_json()
+        self.assertEqual((c["mileage"], c["yearly"]["miles"], c["yearly"]["per_year"]), (50000, 0, None))
+
     def test_yearly_mileage_estimate(self):
         def yearly(cid):
             r = self.c.get(f"/api/cars/{cid}/mileage").get_json()
@@ -713,13 +747,13 @@ class AuditFixesTest(unittest.TestCase):
         self.c.post(f"/api/cars/{cid}/mileage", json={"mileage": 148000, "date": ago(171)})
         self.c.post(f"/api/cars/{cid}/mileage", json={"mileage": 1502500})
         self.c.post(f"/api/cars/{cid}/mileage", json={"mileage": 150300, "correct": True})
-        self.assertAlmostEqual(server.miles_per_day(cid), 13.45, places=2)
+        self.assertAlmostEqual(server.miles_per_day({"id": cid}), 13.45, places=2)
         log = self.c.get(f"/api/cars/{cid}").get_json()["mileage_log"]
         typo = next(m["id"] for m in log if m["mileage"] == 1502500)
         self.assertEqual(self.c.delete(f"/api/cars/{self.car('DEMO-ODO-OTHER')}/mileage/{typo}").status_code, 404)
         self.assertEqual(self.c.delete(f"/api/cars/{cid}/mileage/{typo}").get_json()["mileage"], 150300)
         self.assertEqual([m for _, m in self.log(cid)], [150300, 148000])
-        self.assertAlmostEqual(server.miles_per_day(cid), 13.45, places=2)
+        self.assertAlmostEqual(server.miles_per_day({"id": cid}), 13.45, places=2)
         # deleting the newest reading takes the odometer back to the one before it
         self.c.delete(f"/api/cars/{cid}/mileage/{log[0]['id']}")
         car = self.c.get(f"/api/cars/{cid}").get_json()

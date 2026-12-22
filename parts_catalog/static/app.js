@@ -332,7 +332,10 @@ async function updateMileage(car, value) {
 }
 
 // "≈ 8,400 mi a year" under an odometer; opens the readings behind it
-const yearlyLink = (c) => (c.mileage == null ? '' : `<button type="button" class="link yearly">${c.yearly ? `≈ ${num(c.yearly.per_year)} mi a year` : 'Mileage history'}</button>`);
+const yearlyText = (y) => (!y ? 'Mileage history' : !y.own ? `≈ ${num(y.per_year)} mi a year`
+  : `${num(y.miles)} mi since bought${y.per_year ? ` · ≈ ${num(y.per_year)} a year` : ''}`);
+const yearlyDot = (c) => (c.yearly && c.yearly.own ? '' : ' · ');  // the longer text gets a line of its own
+const yearlyLink = (c) => (c.mileage == null ? '' : `<button type="button" class="link yearly${c.yearly && c.yearly.own ? ' own' : ''}">${yearlyText(c.yearly)}</button>`);
 
 function mileageDialog(car) {
   let changed = false;
@@ -344,8 +347,10 @@ function mileageDialog(car) {
 // The yearly estimate and what it's based on, the readings as a line, and the list of them.
 // onChange runs when a reading is deleted (then the view redraws); without it the whole page does.
 async function mileageView(el, car, onChange) {
-  const { yearly: y, readings } = await api(`/cars/${car.id}/mileage`);
+  const { yearly, all, since_purchase: since, readings: every } = await api(`/cars/${car.id}/mileage`);
   if (!el.isConnected) return;
+  const own = !!(yearly && yearly.own), y = own ? since : all;  // only the miles since the purchase, or all of them
+  const readings = own ? every.filter((r) => r.date >= since.from && r.mileage >= since.start) : every;
   // services logged on one day repeat the same reading: show it once
   const rows = [];
   readings.forEach((r) => {
@@ -353,9 +358,10 @@ async function mileageView(el, car, onChange) {
     if (last && last.date === r.date && last.mileage === r.mileage) last.ids.push(r.id);
     else rows.push({ ...r, ids: [r.id] });
   });
-  const SOURCE = { manual: 'Updated', service: 'Service', correction: 'Corrected' };
+  const SOURCE = { manual: 'Updated', service: 'Service', correction: 'Corrected', purchase: 'Purchased' };
   el.innerHTML = `
-    ${y ? `<div class="mileage-big">≈ ${num(y.per_year)}<span class="unit">mi a year</span></div>
+    ${since ? `<div class="seg" role="group" aria-label="Miles to count"><button type="button" data-own="" aria-pressed="${!own}">All miles</button><button type="button" data-own="1" aria-pressed="${own}">Since purchase</button></div>` : ''}
+    ${y ? `<div class="mileage-big">${y.per_year ? `≈ ${num(y.per_year)}<span class="unit">mi a year</span>` : `${num(y.miles)}<span class="unit">mi</span>`}</div>
       <div class="muted small">${num(y.miles)} mi from ${esc(y.from)} to ${esc(y.to)}${y.rough ? '. Early estimate: it settles with a few months of readings.' : ''}</div>
       ${y.recent ? `<div class="muted small">Since ${esc(y.recent.from)}: a pace of ≈ ${num(y.recent.per_year)} a year</div>` : ''}`
       : `<p class="muted small" style="margin:0">${rows.length ? 'A yearly estimate shows once readings are at least two weeks apart.' : 'No readings yet.'}</p>`}
@@ -363,19 +369,27 @@ async function mileageView(el, car, onChange) {
     ${rows.length ? `<div class="mlist"><table class="small"><tbody>${rows.map((r, i) => {
       const prev = rows[i + 1], diff = prev ? r.mileage - prev.mileage : 0;
       return `<tr data-i="${i}"><td class="when">${esc(r.date)}</td><td class="num">${num(r.mileage)}</td><td class="num muted">${diff ? (diff > 0 ? '+' : '−') + num(Math.abs(diff)) : ''}</td><td class="muted">${esc(SOURCE[r.source] || r.source)}</td>
-        <td class="num"><button type="button" class="link" title="Delete this reading" aria-label="Delete the reading of ${esc(r.date)}">✕</button></td></tr>`;
+        <td class="num">${r.source === 'purchase' ? '' : `<button type="button" class="link" title="Delete this reading" aria-label="Delete the reading of ${esc(r.date)}">✕</button>`}</td></tr>`;
     }).join('')}</tbody></table></div>` : ''}`;
+  const changed = () => {
+    if (!onChange) return rerender();
+    onChange();
+    if (el.isConnected) mileageView(el, car, onChange);
+  };
+  $$('[data-own]', el).forEach((b) => (b.onclick = async () => {
+    if (own === !!b.dataset.own) return;
+    try { await api('/cars/' + car.id, { method: 'PUT', json: { own_miles: !!b.dataset.own } }); } catch (e) { return toast(e.message, true); }
+    changed();
+  }));
   $$('tr[data-i]', el).forEach((tr) => {
     const r = rows[+tr.dataset.i];
-    $('button', tr).onclick = async () => {
+    if ($('button', tr)) $('button', tr).onclick = async () => {
       if (!confirm(`Delete the ${num(r.mileage)} mi reading of ${r.date}?`)) return;
       try {
         for (const id of r.ids) await api(`/cars/${car.id}/mileage/${id}`, { method: 'DELETE' });
         toast('Reading deleted');
       } catch (e) { toast(e.message, true); }
-      if (!onChange) return rerender();
-      onChange();
-      if (el.isConnected) mileageView(el, car, onChange);
+      changed();
     };
   });
   mileageChart($('.mchart', el), rows.slice().reverse());
@@ -446,9 +460,9 @@ async function home() {
               ${c.overdue || c.due_soon ? `<div class="card-chips">${c.needed ? `<span class="chip overdue">${c.needed} needed</span>` : ''}${c.overdue - (c.needed || 0) ? `<span class="chip overdue">${c.overdue - (c.needed || 0)} overdue</span>` : ''}${c.due_soon ? `<span class="chip soon">${c.due_soon} due soon</span>` : ''}</div>` : ''}</div>
               ${cars.length > 1 ? `<span class="order-btns"><button class="link up" title="Move up" ${n === 0 ? 'disabled' : ''}>↑</button><button class="link down" title="Move down" ${n === cars.length - 1 ? 'disabled' : ''}>↓</button></span>` : ''}</div>
           ${K.mileage ? `<div class="card-miles">
-            <div class="mileage-big">${c.mileage != null ? num(c.mileage) : '—'}<span class="unit">mi</span></div><div class="muted small">${c.mileage_date ? 'as of ' + esc(c.mileage_date) + ' · ' : c.mileage == null ? 'no reading yet' : ''}${yearlyLink(c)}</div>
+            <div class="mileage-big">${c.mileage != null ? num(c.mileage) : '—'}<span class="unit">mi</span></div><div class="muted small">${c.mileage_date ? 'as of ' + esc(c.mileage_date) + yearlyDot(c) : c.mileage == null ? 'no reading yet' : ''}${yearlyLink(c)}</div>
             <form class="mileage-form"><input name="m" inputmode="numeric" placeholder="New reading"><button>Update</button></form>
-          </div>` : `<div class="muted small" style="margin:8px 0">${c.mileage != null ? miles(c.mileage) : 'No mileage yet'}${c.mileage_date ? ' · ' + esc(c.mileage_date) : ''}${c.mileage != null ? ' · ' : ''}${yearlyLink(c)}</div>`}
+          </div>` : `<div class="muted small" style="margin:8px 0">${c.mileage != null ? miles(c.mileage) : 'No mileage yet'}${c.mileage_date ? ' · ' + esc(c.mileage_date) : ''}${c.mileage != null ? yearlyDot(c) : ''}${yearlyLink(c)}</div>`}
           ${c.upcoming.length ? `<div class="up-list">${c.upcoming.map((u) => `<div class="up-item ${u.state}" data-sid="${u.id}">
               <span class="svc-ico${c.upcoming.length > 1 ? ' grip" title="Drag to reorder' : ''}">${svcIcon(u.title)}</span>
               <div class="up-main"><div class="up-line"><span class="up-name">${esc(u.title)}</span><span class="up-due">${esc(u.state === 'unknown' ? 'Set last done' : u.needed && u.state === 'overdue' ? 'Needed' : dueText(u))}</span></div>${meter(u)}</div>
@@ -593,11 +607,41 @@ function carNotes(el, car) {
   show();
 }
 
+// When the vehicle was bought: its own line in the service history, and where "since purchase" miles start.
+function boughtDialog(car) {
+  const had = !!car.purchased_date;
+  const form = openDialog(`Purchased: ${car.name}`, `<div class="form">
+      <label>Bought on<input type="date" name="purchased_date" required max="${today()}" value="${esc(car.purchased_date || '')}"></label>
+      <label>Mileage<input name="purchased_mileage" inputmode="numeric" value="${esc(car.purchased_mileage ?? '')}"></label>
+      <label>Price<input name="purchase_price" inputmode="decimal" value="${esc(car.purchase_price ?? '')}"></label>
+      <label>Bought from<input name="purchased_from" value="${esc(car.purchased_from || '')}"></label></div>
+    <div class="checks" style="grid-template-columns:1fr;margin-top:12px"><label><input type="checkbox" name="own_miles" ${!had || car.own_miles ? 'checked' : ''}> Count miles per year from the purchase on</label></div>
+    ${had ? '<button type="button" class="link danger" id="rmBought" style="margin-top:12px">Remove purchase</button>' : ''}`,
+  async (data) => {
+    await api('/cars/' + car.id, { method: 'PUT', json: { ...data, own_miles: 'own_miles' in data } });
+    toast('Purchase saved');
+    rerender();
+  });
+  if (had) $('#rmBought', form).onclick = async () => {
+    if (!confirm('Remove the purchase from this vehicle?')) return;
+    try {
+      await api('/cars/' + car.id, { method: 'PUT', json: { purchased_date: null, purchased_mileage: null, purchase_price: null, purchased_from: '', own_miles: false } });
+      $('#dlg').close(); toast('Purchase removed'); rerender();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+
 // ----- services & upcoming -----
 
 async function servicesTab(el, car) {
   const [services, docs] = await Promise.all([api(`/cars/${car.id}/services`), api(`/documents?car_id=${car.id}`)]);
   const up = car.upcoming;
+  // the purchase is a line of its own among the services (newest first), above that day's
+  const history = services.slice(), bought = {};
+  if (car.purchased_date) {
+    const at = history.findIndex((s) => (s.date || '') <= car.purchased_date);
+    history.splice(at < 0 ? history.length : at, 0, bought);
+  }
   el.innerHTML = `
     <div class="spread"><h2 style="margin-top:0">Upcoming services</h2>
       <div class="row"><button id="addJob">＋ Job to do</button><button id="addPresets">＋ Common services</button><button id="addSched">＋ Custom schedule</button><button class="primary" id="logSvc">Log a service</button></div></div>
@@ -617,9 +661,11 @@ async function servicesTab(el, car) {
           <button class="link edit">Edit</button></td></tr>`).join('')}
     </tbody></table>${up.some((u) => u.sort_order != null) ? '<div class="small muted" style="padding:8px 10px">In your own order. <button class="link" id="autoOrder">Back to most urgent first</button></div>' : ''}` : `<div class="empty">No schedules yet. Click <b>＋ Common services</b> to pick oil changes, filters, fluids and so on.</div>`}</div>
 
-    <div class="spread" style="align-items:center"><h2>Service history</h2>${services.length ? `<a class="btn" href="api/cars/${car.id}/export/services.csv">⬇ Export CSV</a>` : ''}</div>
-    <div class="panel table-wrap" style="padding:0">${services.length ? `<table><thead><tr><th>Date</th><th class="num">Mileage</th><th>Work</th><th class="hide-sm">Parts used</th><th class="num">Cost</th><th class="hide-sm">By</th><th></th></tr></thead><tbody>
-      ${services.map((s) => `<tr data-svc="${s.id}"><td style="white-space:nowrap">${esc(s.date)}</td><td class="num">${num(s.mileage)}</td>
+    <div class="spread" style="align-items:center"><h2>Service history</h2><div class="row">${car.purchased_date ? '' : '<button id="addBought">＋ Purchased</button>'}${services.length ? `<a class="btn" href="api/cars/${car.id}/export/services.csv">⬇ Export CSV</a>` : ''}</div></div>
+    <div class="panel table-wrap" style="padding:0">${history.length ? `<table><thead><tr><th>Date</th><th class="num">Mileage</th><th>Work</th><th class="hide-sm">Parts used</th><th class="num">Cost</th><th class="hide-sm">By</th><th></th></tr></thead><tbody>
+      ${history.map((s) => s === bought ? `<tr class="bought"><td style="white-space:nowrap">${esc(car.purchased_date)}</td><td class="num">${num(car.purchased_mileage)}</td>
+        <td><b>Purchased</b>${car.purchased_from ? `<div class="small muted">from ${esc(car.purchased_from)}</div>` : ''}</td><td class="hide-sm"></td><td class="num">${money(car.purchase_price)}</td><td class="hide-sm"></td>
+        <td class="num"><button class="link" id="editBought">Edit</button></td></tr>` : `<tr data-svc="${s.id}"><td style="white-space:nowrap">${esc(s.date)}</td><td class="num">${num(s.mileage)}</td>
         <td><b>${esc(s.title)}</b>${s.notes ? `<div class="small muted" style="white-space:pre-wrap">${esc(s.notes)}</div>` : ''}</td>
         <td class="small hide-sm">${s.parts.map((p) => (p.qty > 1 ? p.qty + '× ' : '') + esc(p.name) + (p.part_number ? ` <span class="muted mono">${esc(p.part_number)}</span>` : '')).join('<br>')}</td>
         <td class="num">${money(s.cost)}</td><td class="small hide-sm">${esc(s.done_by)}</td>
@@ -629,6 +675,7 @@ async function servicesTab(el, car) {
   $('#logSvc').onclick = () => serviceDialog(car, up, null, []);
   $('#addSched').onclick = () => scheduleDialog(car, docs, null);
   $('#addJob').onclick = () => scheduleDialog(car, docs, null, { job: true });
+  if ($('#addBought') || $('#editBought')) ($('#addBought') || $('#editBought')).onclick = () => boughtDialog(car);
   $('#addPresets').onclick = () => presetsDialog(car, up);
   $$('tr[data-sid]', el).forEach((tr) => {
     const s = up.find((u) => u.id === +tr.dataset.sid);

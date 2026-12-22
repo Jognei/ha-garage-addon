@@ -517,6 +517,7 @@ button.popup { display: inline-block; }
 
 /* mileage: yearly estimate, the odometer line and its readings */
 button.link.yearly { font-size: 12.5px; padding: 0; }
+button.link.yearly.own { display: block; margin-top: 2px; text-align: left; }
 #dlgOk[hidden] { display: none; }
 .mchart { margin: 14px 0 6px; }
 .mchart, .mlist { max-width: 520px; }
@@ -534,3 +535,8 @@ button.link.yearly { font-size: 12.5px; padding: 0; }
 .mlist table { width: 100%; }
 .mlist .when { white-space: nowrap; }
 .car-notes { margin-top: 12px; }
+.seg { display: inline-flex; background: var(--panel-2); border-radius: 10px; padding: 2px; margin-bottom: 12px; }
+.seg button { border: none; background: none; border-radius: 8px; padding: 5px 14px; font-size: 13px; color: var(--muted); }
+.seg button[aria-pressed=true] { background: var(--panel); color: var(--fg); box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+@media (prefers-color-scheme: dark) { .seg button[aria-pressed=true] { background: #34393f; } }
+tr.bought td { background: var(--panel-2); }

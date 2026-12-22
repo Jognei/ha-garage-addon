@@ -1,5 +1,5 @@
 name: Parts Catalog
-version: "1.0.65"
+version: "1.0.66"
 slug: parts_catalog
 url: https://github.com/Jognei/ha-garage-addon
 # Ready-built images from .github/workflows/build.yaml; HA downloads instead of building.

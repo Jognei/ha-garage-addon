@@ -222,7 +222,9 @@ def add_missing_columns(conn):
             conn.execute(f"ALTER TABLE schedules ADD COLUMN {col} {ddl}")
     have = {r[1] for r in conn.execute("PRAGMA table_info(cars)")}
     for col, ddl in (("sort_order", "INTEGER"), ("archived", "INTEGER DEFAULT 0"),
-                     ("photo_id", "INTEGER REFERENCES documents(id) ON DELETE SET NULL"), ("ha_slug", "TEXT")):
+                     ("photo_id", "INTEGER REFERENCES documents(id) ON DELETE SET NULL"), ("ha_slug", "TEXT"),
+                     ("purchased_date", "TEXT"), ("purchased_mileage", "INTEGER"), ("purchase_price", "REAL"),
+                     ("purchased_from", "TEXT DEFAULT ''"), ("own_miles", "INTEGER DEFAULT 0")):  # own_miles: count from the purchase
         if col not in have:
             conn.execute(f"ALTER TABLE cars ADD COLUMN {col} {ddl}")
     if "notes" not in {r[1] for r in conn.execute("PRAGMA table_info(project_tasks)")}:  # each step's own notes

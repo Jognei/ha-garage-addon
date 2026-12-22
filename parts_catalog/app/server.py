@@ -263,7 +263,8 @@ def api_refdata():
 
 # ---------- cars & mileage ----------
 
-CAR_FIELDS = ["name", "kind", "year", "make", "model", "engine", "transmission", "vin", "plate", "notes", "ha_slug"]
+CAR_FIELDS = ["name", "kind", "year", "make", "model", "engine", "transmission", "vin", "plate", "notes", "ha_slug",
+              "purchased_date", "purchased_mileage", "purchase_price", "purchased_from"]
 
 
 CAR_ORDER = "COALESCE(c.sort_order, c.id), c.id"
@@ -277,6 +278,16 @@ def car_values(b, car_id=None):
         vals["year"] = to_int(vals["year"], "Year")
     if "archived" in b:  # hidden from the garage and HA sensors (sold, stored...) but kept with its history
         vals["archived"] = 1 if b["archived"] in (True, 1, "1", "true", "on") else 0
+    if "purchased_date" in vals:
+        vals["purchased_date"] = to_date(vals["purchased_date"], "Bought on")
+    if "purchased_mileage" in vals:
+        vals["purchased_mileage"] = to_int(vals["purchased_mileage"], "Mileage when bought")
+    if "purchase_price" in vals:
+        vals["purchase_price"] = to_money(vals["purchase_price"], "Price")
+    if any(k in vals for k in PURCHASE_FIELDS):
+        check_purchase(car_id, vals)
+    if "own_miles" in b:  # count miles from the purchase on
+        vals["own_miles"] = 1 if b["own_miles"] in (True, 1, "1", "true", "on") else 0
     if vals.get("ha_slug"):  # the middle of its sensors' ids, sensor.garage_<ha_slug>_odometer; blank = from the name
         if not re.fullmatch(r"[a-z0-9]+(_[a-z0-9]+)*", vals["ha_slug"]):  # what Home Assistant takes in an entity id
             raise BadInput("The sensor id takes lower-case letters and digits, with single _ between them, like blue_wagon, "
@@ -287,13 +298,14 @@ def car_values(b, car_id=None):
     return vals
 
 
-def driving(car_id, days=365):
-    """Miles driven between the first and the last odometer reading of the past `days` days, or None without enough data."""
-    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
+def driving(car_id, days=365, since=None):
+    """Miles driven between the first and the last odometer reading of the past `days` days (and not before the date `since`),
+    or None without enough data."""
+    start = max((dt.date.today() - dt.timedelta(days=days)).isoformat(), since or "")
     r = db.row("""SELECT f.date AS d0, l.date AS d1, f.mileage AS m0, l.mileage AS m1 FROM
                   (SELECT date, mileage FROM mileage_log WHERE car_id=? AND date >= ? ORDER BY date, id LIMIT 1) f,
                   (SELECT date, mileage FROM mileage_log WHERE car_id=? AND date >= ? ORDER BY date DESC, id DESC LIMIT 1) l""",
-               (car_id, since, car_id, since))
+               (car_id, start, car_id, start))
     if not r or not r["d0"] or r["d0"] == r["d1"]:
         return None
     d0, d1 = parse_date(r["d0"]), parse_date(r["d1"])
@@ -305,27 +317,90 @@ def driving(car_id, days=365):
     return {"miles": r["m1"] - r["m0"], "days": span, "from": r["d0"], "to": r["d1"]}
 
 
-def miles_per_day(car_id):
+def miles_per_day(car):
     """The pace due dates are estimated from: the last 90 days' driving, or the past year's when the readings of those
-    days cover less than a month (a single trip would throw it off)."""
-    d = driving(car_id, 90)
+    days cover less than a month (a single trip would throw it off). Driving since the purchase counts first, when that's enough."""
+    bought = car.get("purchased_date")
+    d = driving(car["id"], 90, bought)
     if not d or d["days"] < 30:
-        d = driving(car_id)
+        d = (driving(car["id"], 365, bought) if bought else None) or driving(car["id"])
     return d["miles"] / d["days"] if d else None
 
 
-def yearly_miles(car_id):
-    """A ballpark of the miles driven in a year (nearest 100) and what it's based on, or None. `rough`: under 3 months of readings.
-    `recent` is the pace of the last 90 days, once there's a longer stretch to compare it with."""
-    def per_year(d):
-        n = d["miles"] / d["days"] * 365
-        return int(round(n / 100) * 100) if n >= 1000 else int(round(n / 10) * 10)
-    d = driving(car_id)
-    if not d:
-        return None
-    recent = driving(car_id, 90) if d["days"] >= 180 else None
-    return {**d, "per_year": per_year(d), "rough": d["days"] < 90, 
+def per_year(d):
+    """A ballpark of a year's miles at that pace: to the nearest 100, or 10 when it's under 1,000."""
+    n = d["miles"] / d["days"] * 365
+    return int(round(n / 100) * 100) if n >= 1000 else int(round(n / 10) * 10)
+
+
+def estimate(car_id, d, since=None):
+    # rough: under 3 months of readings. recent: the last 90 days, once there's a longer stretch to compare it with
+    recent = driving(car_id, 90, since) if d["days"] >= 180 else None
+    return {**d, "per_year": per_year(d), "rough": d["days"] < 90,
             "recent": {"per_year": per_year(recent), "from": recent["from"]} if recent else None}
+
+
+def yearly_miles(car_id):
+    """The miles driven in a year, whoever drove them, from the past year's readings; None without enough data."""
+    d = driving(car_id)
+    return estimate(car_id, d) if d else None
+
+
+def miles_since_purchase(car):
+    """The miles put on since the vehicle was bought, and a year's worth at that pace (per_year None in the first two weeks).
+    None if the purchase date, or a mileage to count from, isn't known."""
+    bought, last = parse_date(car.get("purchased_date")), newest_reading(car["id"])
+    if not bought or not last:
+        return None
+    start = car.get("purchased_mileage")
+    if start is None:  # not entered: the first reading from that day on
+        r = db.row("SELECT mileage FROM mileage_log WHERE car_id=? AND date>=? ORDER BY date, id LIMIT 1", (car["id"], car["purchased_date"]))
+        start = r["mileage"] if r else None
+    to = parse_date(last["date"])
+    if start is None or not to or to < bought or last["mileage"] < start:
+        return None
+    d = {"miles": last["mileage"] - start, "days": (to - bought).days, "from": car["purchased_date"], "to": last["date"], "start": start}
+    if d["days"] < 14 or not d["miles"]:
+        return {**d, "per_year": None, "rough": True, "recent": None}
+    return estimate(car["id"], d, car["purchased_date"])
+
+
+def shown_miles(car):
+    """The estimate shown for a vehicle: since its purchase if that's what the owner picked (`own_miles`), else the past year's."""
+    own = miles_since_purchase(car) if car.get("own_miles") else None
+    return {**own, "own": True} if own else yearly_miles(car["id"])
+
+
+PURCHASE_FIELDS = ("purchased_date", "purchased_mileage", "purchase_price", "purchased_from")
+
+
+def check_purchase(car_id, vals):
+    """The purchase as it will be must fit the odometer readings around it."""
+    cur = db.row("SELECT * FROM cars WHERE id=?", (car_id,)) if car_id else {}
+    date, m = (vals.get(k, (cur or {}).get(k)) for k in ("purchased_date", "purchased_mileage"))
+    if not date:
+        if any(vals.get(k) not in (None, "") for k in PURCHASE_FIELDS):
+            raise BadInput("When was it bought? (date required)")
+        return
+    if date > today():
+        raise BadInput("The purchase date is in the future")
+    if m is None or not car_id:
+        return
+    before = db.row("SELECT date, mileage FROM mileage_log WHERE car_id=? AND date<? AND source<>'purchase' ORDER BY date DESC, id DESC LIMIT 1", (car_id, date))
+    after = db.row("SELECT date, mileage FROM mileage_log WHERE car_id=? AND date>? AND source<>'purchase' ORDER BY date, id LIMIT 1", (car_id, date))
+    if before and m < before["mileage"]:
+        raise BadInput(f"It already had {before['mileage']:,} miles on {before['date']}")
+    if after and m > after["mileage"]:
+        raise BadInput(f"It only had {after['mileage']:,} miles on {after['date']}")
+
+
+def log_purchase(car_id):
+    """Keep the purchase's odometer reading in the log in step with the purchase."""
+    for r in db.rows("SELECT id FROM mileage_log WHERE car_id=? AND source='purchase'", (car_id,)):
+        delete_reading(car_id, r["id"])
+    car = db.row("SELECT * FROM cars WHERE id=?", (car_id,))
+    if car["purchased_date"] and car["purchased_mileage"] is not None:
+        record_mileage(car_id, car["purchased_mileage"], car["purchased_date"], "purchase")
 
 
 def newest_reading(car_id, until=None):
@@ -379,6 +454,8 @@ def api_cars():
                          list(vals.values()))
         if mileage:
             record_mileage(cur.lastrowid, mileage)
+        if vals.get("purchased_date"):
+            log_purchase(cur.lastrowid)
         return jsonify(id=cur.lastrowid)
     cars = db.rows("""SELECT c.*,
         (SELECT COUNT(*) FROM parts p WHERE p.car_id=c.id AND p.status IN ('Needed','Check','Ordered')) AS parts_open,
@@ -398,7 +475,7 @@ def api_cars():
         c["due_soon"] = sum(1 for u in up if u["state"] == "soon")
         c["snoozed"] = sum(1 for u in up if u["state"] == "snoozed")
         c["schedules"] = len(up)
-        c["yearly"] = yearly_miles(c["id"])
+        c["yearly"] = shown_miles(c)
         c["projects"] = [p for p in projects_for(c["id"]) if p["status"] != "Done"]
     return jsonify(cars)
 
@@ -491,6 +568,10 @@ def api_export_services(car_id):
                                                        || CASE WHEN p.part_number<>'' THEN ' (' || p.part_number || ')' ELSE '' END, '; ')
                                   FROM parts p WHERE p.service_id=s.id) AS parts_used
                       FROM services s WHERE s.car_id=? ORDER BY s.date, s.id""", (car_id,))
+    if car["purchased_date"]:  # after that day's services
+        n = sum(1 for r in rows if (r["date"] or "") <= car["purchased_date"])
+        rows.insert(n, {"date": car["purchased_date"], "mileage": car["purchased_mileage"], "title": "Purchased", "cost": car["purchase_price"],
+                        "notes": f"From {car['purchased_from']}" if car["purchased_from"] else ""})
     cols = [("date", "Date"), ("mileage", "Mileage"), ("title", "Work"), ("parts_used", "Parts used"),
             ("cost", "Cost"), ("done_by", "Done by"), ("notes", "Notes")]
     return csv_response(rows, cols, f"{safe_name(car['name'])}-service-history.csv")
@@ -529,6 +610,8 @@ def api_car(car_id):
         if vals:
             db.execute(f"UPDATE cars SET {','.join(k + '=?' for k in vals)} WHERE id=?",
                        list(vals.values()) + [car_id])
+        if "purchased_date" in vals or "purchased_mileage" in vals:
+            log_purchase(car_id)
         return jsonify(ok=True)
     if request.method == "DELETE":
         db.execute("DELETE FROM cars WHERE id=?", (car_id,))
@@ -536,7 +619,7 @@ def api_car(car_id):
             delete_document(car["photo_id"])
         return jsonify(ok=True)
     car["upcoming"] = upcoming(car, manual=request.args.get("manual") != "0")
-    car["yearly"] = yearly_miles(car_id)
+    car["yearly"] = shown_miles(car)
     car["mileage_log"] = db.rows("SELECT * FROM mileage_log WHERE car_id=? ORDER BY date DESC, id DESC LIMIT 20",
                                  (car_id,))
     return jsonify(car)
@@ -544,11 +627,12 @@ def api_car(car_id):
 
 @app.route("/api/cars/<int:car_id>/mileage", methods=["GET", "POST"])
 def api_mileage(car_id):
-    """GET: every reading (newest first) and the yearly estimate. POST {"mileage": 123456} is also the Home Assistant hook."""
+    """GET: every reading (newest first) and the yearly estimates (all miles, since the purchase, and the one shown). POST {"mileage": 123456} is also the Home Assistant hook."""
     if request.method == "GET":
-        if not db.row("SELECT 1 AS x FROM cars WHERE id=?", (car_id,)):
+        car = db.row("SELECT * FROM cars WHERE id=?", (car_id,))
+        if not car:
             return err("No such car", 404)
-        return jsonify(yearly=yearly_miles(car_id), readings=db.rows(
+        return jsonify(yearly=shown_miles(car), all=yearly_miles(car_id), since_purchase=miles_since_purchase(car), readings=db.rows(
             "SELECT id, date, mileage, source FROM mileage_log WHERE car_id=? ORDER BY date DESC, id DESC", (car_id,)))
     b = body() or request.form
     m = to_int(b.get("mileage"), "Mileage")
@@ -585,7 +669,7 @@ def upcoming(car, manual=False):
     schedules the owner dragged into an order first, in that order."""
     out = []
     today_d = dt.date.today()
-    rate = miles_per_day(car["id"])
+    rate = miles_per_day(car)
     for s in db.rows("""SELECT s.*, d.title AS doc_title FROM schedules s LEFT JOIN documents d ON d.id=s.doc_id
                         WHERE s.car_id=? AND s.active=1""", (car["id"],)):
         try:

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.66
+
+- Purchased: record when you bought a vehicle (＋ Purchased by its Service history), with the mileage, price and seller.
+  It's a line of its own in the service history and its CSV export.
+- Miles per year can count all miles or only those since the purchase: tap the estimate next to the odometer and
+  switch. Each vehicle remembers its choice.
+- AI agents: set_purchase.
+
 ## 1.0.65
 
 - Estimated due dates follow how much you've been driving lately (the last 3 months) instead of the past year's

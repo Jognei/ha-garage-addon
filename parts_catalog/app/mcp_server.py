@@ -81,6 +81,11 @@ TOOLS = [
           ["vehicle", "schedule"]),
     _tool("set_vehicle_notes", "Overall notes for a vehicle (history, quirks, mods). Replaces them, or adds a line with append=true.",
           {"vehicle": VEHICLE, "notes": {"type": "string"}, "append": {"type": "boolean"}}, ["vehicle", "notes"]),
+    _tool("set_purchase", "Record when a vehicle was bought. It shows in its service history, and own_miles=true makes the yearly "
+                          "mileage count only from the purchase (false: all miles). Fields left out stay as they are.",
+          {"vehicle": VEHICLE, "date": {"type": "string", "description": "YYYY-MM-DD"},
+           "mileage": {"type": "integer", "description": "Odometer when bought"}, "price": {"type": "number"},
+           "seller": {"type": "string"}, "own_miles": {"type": "boolean"}}, ["vehicle"]),
     _tool("list_parts", "Parts, filtered by vehicle, status, tag and/or a search over name, part number and brand. Each has its "
                         "tags and whether it has a photo.",
           {"vehicle": VEHICLE, "status": {"type": "string", "enum": STATUSES}, "search": {"type": "string"},
@@ -269,6 +274,14 @@ def run_tool(name, a):
             notes = c["notes"].rstrip() + "\n" + notes
         call("PUT", f"/cars/{c['id']}", {"notes": notes})
         return {"vehicle": c["name"], "notes": notes}
+    if name == "set_purchase":
+        c = vehicle(a["vehicle"])
+        names = {"date": "purchased_date", "mileage": "purchased_mileage", "price": "purchase_price", "seller": "purchased_from",
+                 "own_miles": "own_miles"}
+        call("PUT", f"/cars/{c['id']}", {col: a[k] for k, col in names.items() if k in a})
+        now = call("GET", f"/cars/{c['id']}")
+        return {"vehicle": now["name"], **{k: now[col] for k, col in names.items()},
+                "since_purchase": call("GET", f"/cars/{c['id']}/mileage")["since_purchase"]}
     if name == "list_parts":
         q = []
         if a.get("vehicle"):
