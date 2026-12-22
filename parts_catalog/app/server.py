@@ -287,9 +287,9 @@ def car_values(b, car_id=None):
     return vals
 
 
-def miles_per_day(car_id):
-    """Average daily driving between the first and the last odometer reading of the past year, or None without enough data."""
-    since = (dt.date.today() - dt.timedelta(days=365)).isoformat()
+def driving(car_id, days=365):
+    """Miles driven between the first and the last odometer reading of the past `days` days, or None without enough data."""
+    since = (dt.date.today() - dt.timedelta(days=days)).isoformat()
     r = db.row("""SELECT f.date AS d0, l.date AS d1, f.mileage AS m0, l.mileage AS m1 FROM
                   (SELECT date, mileage FROM mileage_log WHERE car_id=? AND date >= ? ORDER BY date, id LIMIT 1) f,
                   (SELECT date, mileage FROM mileage_log WHERE car_id=? AND date >= ? ORDER BY date DESC, id DESC LIMIT 1) l""",
@@ -299,10 +299,29 @@ def miles_per_day(car_id):
     d0, d1 = parse_date(r["d0"]), parse_date(r["d1"])
     if not d0 or not d1:
         return None
-    days = (d1 - d0).days
-    if days < 14 or r["m1"] <= r["m0"]:
+    span = (d1 - d0).days
+    if span < 14 or r["m1"] <= r["m0"]:
         return None
-    return (r["m1"] - r["m0"]) / days
+    return {"miles": r["m1"] - r["m0"], "days": span, "from": r["d0"], "to": r["d1"]}
+
+
+def miles_per_day(car_id):
+    d = driving(car_id)
+    return d["miles"] / d["days"] if d else None
+
+
+def yearly_miles(car_id):
+    """A ballpark of the miles driven in a year (nearest 100) and what it's based on, or None. `rough`: under 3 months of readings.
+    `recent` is the pace of the last 90 days, once there's a longer stretch to compare it with."""
+    def per_year(d):
+        n = d["miles"] / d["days"] * 365
+        return int(round(n / 100) * 100) if n >= 1000 else int(round(n / 10) * 10)
+    d = driving(car_id)
+    if not d:
+        return None
+    recent = driving(car_id, 90) if d["days"] >= 180 else None
+    return {**d, "per_year": per_year(d), "rough": d["days"] < 90, 
+            "recent": {"per_year": per_year(recent), "from": recent["from"]} if recent else None}
 
 
 def newest_reading(car_id, until=None):
@@ -375,6 +394,7 @@ def api_cars():
         c["due_soon"] = sum(1 for u in up if u["state"] == "soon")
         c["snoozed"] = sum(1 for u in up if u["state"] == "snoozed")
         c["schedules"] = len(up)
+        c["yearly"] = yearly_miles(c["id"])
         c["projects"] = [p for p in projects_for(c["id"]) if p["status"] != "Done"]
     return jsonify(cars)
 
@@ -510,14 +530,20 @@ def api_car(car_id):
             delete_document(car["photo_id"])
         return jsonify(ok=True)
     car["upcoming"] = upcoming(car, manual=request.args.get("manual") != "0")
+    car["yearly"] = yearly_miles(car_id)
     car["mileage_log"] = db.rows("SELECT * FROM mileage_log WHERE car_id=? ORDER BY date DESC, id DESC LIMIT 20",
                                  (car_id,))
     return jsonify(car)
 
 
-@app.route("/api/cars/<int:car_id>/mileage", methods=["POST"])
+@app.route("/api/cars/<int:car_id>/mileage", methods=["GET", "POST"])
 def api_mileage(car_id):
-    """Also the Home Assistant hook: POST {"mileage": 123456}."""
+    """GET: every reading (newest first) and the yearly estimate. POST {"mileage": 123456} is also the Home Assistant hook."""
+    if request.method == "GET":
+        if not db.row("SELECT 1 AS x FROM cars WHERE id=?", (car_id,)):
+            return err("No such car", 404)
+        return jsonify(yearly=yearly_miles(car_id), readings=db.rows(
+            "SELECT id, date, mileage, source FROM mileage_log WHERE car_id=? ORDER BY date DESC, id DESC", (car_id,)))
     b = body() or request.form
     m = to_int(b.get("mileage"), "Mileage")
     if m is None:

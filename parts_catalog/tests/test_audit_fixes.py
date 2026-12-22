@@ -564,6 +564,29 @@ class AuditFixesTest(unittest.TestCase):
                         headers={"Authorization": f"Bearer {key}"}).get_json()["result"]
         self.assertEqual(json.loads(r["content"][0]["text"])["upcoming"][0]["est_date"], est)
 
+    def test_yearly_mileage_estimate(self):
+        def yearly(cid):
+            r = self.c.get(f"/api/cars/{cid}/mileage").get_json()
+            self.assertEqual(r["yearly"], self.c.get(f"/api/cars/{cid}").get_json()["yearly"])
+            self.assertEqual(r["yearly"], next(c for c in self.c.get("/api/cars").get_json() if c["id"] == cid)["yearly"])
+            return r["yearly"]
+        cid = self.car("DEMO-YEARLY")
+        self.assertIsNone(yearly(cid))
+        for days, m in ((600, 1000), (300, 20000), (60, 26000), (0, 29000)):  # the 600-day-old one is outside the year
+            self.c.post(f"/api/cars/{cid}/mileage", json={"mileage": m, "date": ago(days)})
+        y = yearly(cid)
+        self.assertEqual((y["miles"], y["days"], y["per_year"], y["rough"]), (9000, 300, 11000, False))  # 10,950
+        self.assertEqual(y["recent"], {"per_year": 18200, "from": ago(60)})  # 3,000 miles in 60 days
+        self.assertEqual(len(self.c.get(f"/api/cars/{cid}/mileage").get_json()["readings"]), 4)
+        new = self.car("DEMO-YEARLY-NEW")
+        self.c.post(f"/api/cars/{new}/mileage", json={"mileage": 5000, "date": ago(10)})
+        self.c.post(f"/api/cars/{new}/mileage", json={"mileage": 9000})
+        self.assertIsNone(yearly(new))  # ten days say nothing about a year
+        self.c.post(f"/api/cars/{new}/mileage", json={"mileage": 4950, "date": ago(30)})
+        self.assertTrue(yearly(new)["rough"])
+        self.assertIsNone(yearly(new)["recent"])
+        self.assertEqual(self.c.get("/api/cars/99999/mileage").status_code, 404)
+
     def test_a_service_estimated_within_30_days_is_due_soon(self):
         states = {}
         for name, per_day in (("DEMO-EST-FAST", 100), ("DEMO-EST-SLOW", 5)):

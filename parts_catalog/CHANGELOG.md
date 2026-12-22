@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.63
+
+- Miles per year: a ballpark of how far you drive each vehicle in a year, next to its odometer. Tap it for the
+  readings behind it as a chart and a list (also under a vehicle's Details), where a wrong reading can be deleted.
+  It uses the past year's readings, including those from logged services.
+- The ＋ menu on Parts no longer shows an empty button.
+
 ## 1.0.62
 
 - Parts filters are one quiet row instead of rows of pills: Vehicle, Status and Tags menus (Tags opens a checklist,

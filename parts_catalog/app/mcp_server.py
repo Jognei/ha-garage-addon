@@ -37,7 +37,8 @@ def _tool(name, description, props=None, required=()):
 TOOLS = [
     _tool("list_vehicles", "All vehicles with odometer, overdue / due-soon counts, every schedule (most urgent first) and open parts; "
                            "hidden = sold or stored."),
-    _tool("get_vehicle", "One vehicle in detail: every service schedule with its due mileage/date and state, recent odometer readings.",
+    _tool("get_vehicle", "One vehicle in detail: every service schedule with its due mileage/date and state, recent odometer readings, "
+                         "and a yearly mileage estimate.",
           {"vehicle": VEHICLE}, ["vehicle"]),
     _tool("whats_due", "Services that are overdue or due soon (and schedules never done, missing the last-done mileage or date "
                        "their interval counts from, or dismissed until a date), for one vehicle or all that aren't hidden.",
@@ -177,7 +178,8 @@ def due_row(u):
 def run_tool(name, a):
     if name == "list_vehicles":
         return [{"id": c["id"], "name": c["name"], "hidden": bool(c.get("archived")), "kind": c.get("kind"), "year": c.get("year"),
-                 "odometer": c.get("mileage"), "odometer_date": c.get("mileage_date"), "overdue": c["overdue"], "due_soon": c["due_soon"],
+                 "odometer": c.get("mileage"), "odometer_date": c.get("mileage_date"),
+                 "miles_per_year": (c.get("yearly") or {}).get("per_year"), "overdue": c["overdue"], "due_soon": c["due_soon"],
                  "next": [due_row(u) for u in call("GET", f"/cars/{c['id']}?manual=0")["upcoming"]], "parts_to_get": c["parts_open"],
                  "parts_on_hand": c["parts_on_hand"], "last_service": c["last_service"]} for c in call("GET", "/cars")]
     if name == "get_vehicle":

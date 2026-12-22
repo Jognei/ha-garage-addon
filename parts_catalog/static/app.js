@@ -92,13 +92,14 @@ async function attachFile(fd, field, file, purpose, onProgress, sent) {
 
 // Generic modal form. onSubmit(formData, form, okText) may throw to keep the dialog open; okText(t) relabels its OK button.
 let dlgSeq = 0;  // counts openDialog calls: Cancel stays live while saving, so a save must leave a dialog opened after it alone
-function openDialog(title, html, onSubmit, { ok = 'Save', wide = false } = {}) {
+function openDialog(title, html, onSubmit, { ok = 'Save', wide = false, cancel = 'Cancel' } = {}) {
   const dlg = $('#dlg');
   const seq = ++dlgSeq, mine = () => seq === dlgSeq;
   $('#dlgTitle').textContent = title;
   $('#dlgBody').innerHTML = html;
   const okBtn = $('#dlgOk'), errLine = $('#dlgErr');
   okBtn.textContent = ok; okBtn.disabled = false; okBtn.hidden = !ok;  // no label: a list of choices, no OK
+  $('#dlgCancel').textContent = cancel;
   errLine.textContent = '';
   dlg.style.width = wide ? 'min(1000px, calc(100vw - 24px))' : '';
   const form = $('#dlgForm');
@@ -330,6 +331,86 @@ async function updateMileage(car, value) {
   rerender();
 }
 
+// "≈ 8,400 mi a year" under an odometer; opens the readings behind it
+const yearlyLink = (c) => (c.mileage == null ? '' : `<button type="button" class="link yearly">${c.yearly ? `≈ ${num(c.yearly.per_year)} mi a year` : 'Mileage history'}</button>`);
+
+function mileageDialog(car) {
+  let changed = false;
+  openDialog(`${car.name} mileage`, '<div id="mv"></div>', async () => {}, { ok: '', cancel: 'Close' });
+  $('#dlg').addEventListener('close', () => { if (changed) rerender(); }, { once: true });
+  return mileageView($('#mv'), car, () => { changed = true; });
+}
+
+// The yearly estimate and what it's based on, the readings as a line, and the list of them.
+async function mileageView(el, car, onChange = rerender) {
+  const { yearly: y, readings } = await api(`/cars/${car.id}/mileage`);
+  if (!el.isConnected) return;
+  // services logged on one day repeat the same reading: show it once
+  const rows = [];
+  readings.forEach((r) => {
+    const last = rows[rows.length - 1];
+    if (last && last.date === r.date && last.mileage === r.mileage) last.ids.push(r.id);
+    else rows.push({ ...r, ids: [r.id] });
+  });
+  const SOURCE = { manual: 'Updated', service: 'Service', correction: 'Corrected' };
+  el.innerHTML = `
+    ${y ? `<div class="mileage-big">≈ ${num(y.per_year)}<span class="unit">mi a year</span></div>
+      <div class="muted small">${num(y.miles)} mi from ${esc(y.from)} to ${esc(y.to)}${y.rough ? '. Early estimate: it settles with a few months of readings.' : ''}</div>
+      ${y.recent ? `<div class="muted small">Since ${esc(y.recent.from)}: a pace of ≈ ${num(y.recent.per_year)} a year</div>` : ''}`
+      : `<p class="muted small" style="margin:0">${rows.length ? 'A yearly estimate shows once readings are at least two weeks apart.' : 'No readings yet.'}</p>`}
+    <div class="mchart"></div>
+    ${rows.length ? `<div class="mlist"><table class="small"><tbody>${rows.map((r, i) => {
+      const prev = rows[i + 1], diff = prev ? r.mileage - prev.mileage : 0;
+      return `<tr data-i="${i}"><td class="when">${esc(r.date)}</td><td class="num">${num(r.mileage)}</td><td class="num muted">${diff ? (diff > 0 ? '+' : '−') + num(Math.abs(diff)) : ''}</td><td class="muted">${esc(SOURCE[r.source] || r.source)}</td>
+        <td class="num"><button type="button" class="link" title="Delete this reading" aria-label="Delete the reading of ${esc(r.date)}">✕</button></td></tr>`;
+    }).join('')}</tbody></table></div>` : ''}`;
+  $$('tr[data-i]', el).forEach((tr) => {
+    const r = rows[+tr.dataset.i];
+    $('button', tr).onclick = async () => {
+      if (!confirm(`Delete the ${num(r.mileage)} mi reading of ${r.date}?`)) return;
+      try {
+        for (const id of r.ids) await api(`/cars/${car.id}/mileage/${id}`, { method: 'DELETE' });
+        toast('Reading deleted');
+      } catch (e) { toast(e.message, true); }
+      onChange();
+      if (el.isConnected) mileageView(el, car, onChange);
+    };
+  });
+  mileageChart($('.mchart', el), rows.slice().reverse());
+}
+
+// Odometer over time, spaced by date. Pointing at it (or touching) names the nearest reading.
+function mileageChart(el, pts) {
+  const day = (d) => Date.parse(d + 'T00:00:00Z') / 864e5;
+  pts = pts.filter((p) => !isNaN(day(p.date)));
+  if (pts.length < 3 || day(pts[pts.length - 1].date) - day(pts[0].date) < 14) return;
+  const W = 440, H = 150, L = 8, R = 8, T = 22, B = 22;
+  const x0 = day(pts[0].date), x1 = day(pts[pts.length - 1].date);
+  const lo = Math.min(...pts.map((p) => p.mileage)), hi = Math.max(...pts.map((p) => p.mileage));
+  const X = (p) => L + (day(p.date) - x0) / (x1 - x0) * (W - L - R);
+  const Y = (p) => H - B - (p.mileage - lo) / ((hi - lo) || 1) * (H - T - B);
+  const line = pts.map((p) => `${X(p).toFixed(1)},${Y(p).toFixed(1)}`).join(' ');
+  const end = pts[pts.length - 1];
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Odometer from ${num(pts[0].mileage)} on ${esc(pts[0].date)} to ${num(end.mileage)} on ${esc(end.date)}">
+    <line class="base" x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}"/>
+    <polyline points="${line}"/>
+    <line class="cross" y1="${T}" y2="${H - B}" hidden/><circle r="4.5" cx="${X(end)}" cy="${Y(end)}"/>
+    <text x="${L}" y="${H - 5}">${esc(pts[0].date)}</text><text x="${W - R}" y="${H - 5}" text-anchor="end">${esc(end.date)}</text>
+    <text class="tip" x="${W - R}" y="13" text-anchor="end">${num(end.mileage)} mi</text></svg>`;
+  const svg = $('svg', el), dot = $('circle', svg), cross = $('.cross', svg), tip = $('.tip', svg);
+  const show = (p, on) => {
+    dot.setAttribute('cx', X(p)); dot.setAttribute('cy', Y(p));
+    cross.setAttribute('x1', X(p)); cross.setAttribute('x2', X(p)); cross.toggleAttribute('hidden', !on);
+    tip.textContent = `${on ? p.date + ' · ' : ''}${num(p.mileage)} mi`;
+    tip.setAttribute('x', on ? Math.max(L + 150, X(p)) : W - R);
+  };
+  svg.onpointermove = svg.onpointerdown = (e) => {
+    const box = svg.getBoundingClientRect(), x = (e.clientX - box.left) / box.width * W;
+    show(pts.reduce((a, b) => (Math.abs(X(b) - x) < Math.abs(X(a) - x) ? b : a)), true);
+  };
+  svg.onpointerleave = () => show(end, false);
+}
+
 // ---------- home ----------
 
 async function home() {
@@ -363,9 +444,9 @@ async function home() {
               ${c.overdue || c.due_soon ? `<div class="card-chips">${c.needed ? `<span class="chip overdue">${c.needed} needed</span>` : ''}${c.overdue - (c.needed || 0) ? `<span class="chip overdue">${c.overdue - (c.needed || 0)} overdue</span>` : ''}${c.due_soon ? `<span class="chip soon">${c.due_soon} due soon</span>` : ''}</div>` : ''}</div>
               ${cars.length > 1 ? `<span class="order-btns"><button class="link up" title="Move up" ${n === 0 ? 'disabled' : ''}>↑</button><button class="link down" title="Move down" ${n === cars.length - 1 ? 'disabled' : ''}>↓</button></span>` : ''}</div>
           ${K.mileage ? `<div class="card-miles">
-            <div class="mileage-big">${c.mileage != null ? num(c.mileage) : '—'}<span class="unit">mi</span></div><div class="muted small">${c.mileage_date ? 'as of ' + esc(c.mileage_date) : 'no reading yet'}</div>
+            <div class="mileage-big">${c.mileage != null ? num(c.mileage) : '—'}<span class="unit">mi</span></div><div class="muted small">${c.mileage_date ? 'as of ' + esc(c.mileage_date) + ' · ' : c.mileage == null ? 'no reading yet' : ''}${yearlyLink(c)}</div>
             <form class="mileage-form"><input name="m" inputmode="numeric" placeholder="New reading"><button>Update</button></form>
-          </div>` : `<div class="muted small" style="margin:8px 0">${c.mileage != null ? miles(c.mileage) : 'No mileage yet'}${c.mileage_date ? ' · ' + esc(c.mileage_date) : ''}</div>`}
+          </div>` : `<div class="muted small" style="margin:8px 0">${c.mileage != null ? miles(c.mileage) : 'No mileage yet'}${c.mileage_date ? ' · ' + esc(c.mileage_date) : ''}${c.mileage != null ? ' · ' : ''}${yearlyLink(c)}</div>`}
           ${c.upcoming.length ? `<div class="up-list">${c.upcoming.map((u) => `<div class="up-item ${u.state}" data-sid="${u.id}">
               <span class="svc-ico${c.upcoming.length > 1 ? ' grip" title="Drag to reorder' : ''}">${svcIcon(u.title)}</span>
               <div class="up-main"><div class="up-line"><span class="up-name">${esc(u.title)}</span><span class="up-due">${esc(u.state === 'unknown' ? 'Set last done' : u.needed && u.state === 'overdue' ? 'Needed' : dueText(u))}</span></div>${meter(u)}</div>
@@ -395,6 +476,7 @@ async function home() {
   $$('[data-car]').forEach((card) => {
     const car = cars.find((c) => c.id === +card.dataset.car);
     if ($('.mileage-form', card)) $('.mileage-form', card).onsubmit = (e) => { e.preventDefault(); submitting(e.target, () => updateMileage(car, e.target.m.value)); };
+    if ($('.yearly', card)) $('.yearly', card).onclick = () => mileageDialog(car);
     const logFor = async (ids) => {
       const full = await api('/cars/' + car.id);
       serviceDialog(full, full.upcoming, null, ids);
@@ -465,7 +547,7 @@ async function carPage(id, tab = 'services', params) {
       <div><div class="small"><a href="#/">Garage</a> ›</div><h1>${esc(car.name)}</h1>
         <div class="muted small">${esc([car.year, car.make, car.model, car.engine, car.transmission].filter(Boolean).join(' · '))}</div></div>
       <div class="panel row" style="padding:10px 14px">
-        <div><div class="mileage-big">${car.mileage != null ? num(car.mileage) : '—'}</div><div class="muted small">miles${car.mileage_date ? ' · ' + esc(car.mileage_date) : ''}</div></div>
+        <div><div class="mileage-big">${car.mileage != null ? num(car.mileage) : '—'}</div><div class="muted small">miles${car.mileage_date ? ' · ' + esc(car.mileage_date) : ''}</div>${yearlyLink(car)}</div>
         <form class="row" id="mileForm"><input name="m" inputmode="numeric" placeholder="New reading" style="width:120px"><button>Update</button></form>
       </div>
     </div>
@@ -473,6 +555,7 @@ async function carPage(id, tab = 'services', params) {
     <div class="tabs">${tabs.map(([k, l]) => `<a href="#/car/${id}${k === 'services' ? '' : '/' + k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</div>
     <div id="tab"></div>`;
   $('#mileForm').onsubmit = (e) => { e.preventDefault(); submitting(e.target, () => updateMileage(car, e.target.m.value)); };
+  if ($('.yearly', view)) $('.yearly', view).onclick = () => mileageDialog(car);
   carNotes($('#carNotes'), car);
   const el = $('#tab');
   if (tab === 'projects') return projectsTab(el, car);
@@ -1349,9 +1432,9 @@ function carDetails(el, car) {
       <form id="photoForm" class="row"><input type="file" name="photo" accept="image/*" required><button>${car.photo_id ? 'Replace' : 'Add photo'}</button>
         ${car.photo_id ? '<button type="button" class="link danger" id="delPhoto">Remove</button>' : ''}</form>
     </div>
-    <h2>Mileage history</h2>
-    <div class="panel">${car.mileage_log.length ? `<table class="small"><tbody>${car.mileage_log.map((m) => `<tr data-mid="${m.id}"><td>${esc(m.date)}</td><td class="num">${num(m.mileage)}</td><td class="muted">${esc(m.source)}</td>
-      <td class="num"><button class="link" title="Delete this reading" aria-label="Delete this reading">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No readings yet.</p>'}</div>`;
+    <h2>Mileage</h2>
+    <div class="panel" id="miles"></div>`;
+  mileageView($('#miles', el), car);
   $('#carForm').onsubmit = (e) => {
     e.preventDefault();
     submitting(e.target, async () => {
@@ -1378,14 +1461,6 @@ function carDetails(el, car) {
     if (!confirm(`Remove the photo of ${car.name}? The file is deleted.`)) return;
     await api(`/cars/${car.id}/photo`, { method: 'DELETE' }); toast('Photo removed'); rerender();
   };
-  $$('tr[data-mid]', el).forEach((tr) => {
-    const m = car.mileage_log.find((x) => x.id === +tr.dataset.mid);
-    $('button', tr).onclick = async () => {
-      if (!confirm(`Delete the ${num(m.mileage)} mi reading of ${m.date}?`)) return;
-      await api(`/cars/${car.id}/mileage/${m.id}`, { method: 'DELETE' });
-      toast('Reading deleted'); rerender();
-    };
-  });
   $('#delCar').onclick = async () => {
     if (!confirm(`Delete ${car.name} with its service history, schedules, projects, odometer history and photo? Its parts and files are kept: find them under All parts › Not assigned.`)) return;
     await api('/cars/' + car.id, { method: 'DELETE' });
