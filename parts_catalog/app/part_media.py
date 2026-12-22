@@ -12,6 +12,7 @@ API (blueprint):
 import ipaddress
 import os
 import re
+import shutil
 import socket
 import urllib.parse
 import urllib.request
@@ -127,8 +128,9 @@ def api_tags():
         return jsonify(id=tid)
     where, args = "", []
     if request.args.get("car_id"):
+        from .server import to_int
         cid = request.args["car_id"]
-        where, args = ("AND p.car_id IS NULL", []) if cid == "none" else ("AND p.car_id=?", [int(cid)])
+        where, args = ("AND p.car_id IS NULL", []) if cid == "none" else ("AND p.car_id=?", [to_int(cid, "Vehicle")])
     return jsonify(db.rows(f"""SELECT t.id, t.name, t.sort, (SELECT COUNT(*) FROM part_tags pt JOIN parts p ON p.id=pt.part_id
                                WHERE pt.tag_id=t.id {where}) AS parts FROM tags t ORDER BY t.sort, t.name COLLATE NOCASE""", args))
 
@@ -249,6 +251,44 @@ def delete_part_photos(pid):
     """Called before a part is deleted: its photo files go with it."""
     for r in db.rows("SELECT filename FROM part_photos WHERE part_id=?", (pid,)):
         remove_photo_file(r["filename"])
+
+
+def copy_media(src, dst):
+    """A part split off another one starts with its tags and its own copies of its photos."""
+    conn = db.connect()
+    conn.execute("INSERT OR IGNORE INTO part_tags (part_id, tag_id) SELECT ?, tag_id FROM part_tags WHERE part_id=?", (dst, src))
+    for ph in part_photos(src):
+        name = f"{uuid.uuid4().hex[:12]}{os.path.splitext(ph['filename'])[1]}"
+        try:
+            shutil.copyfile(os.path.join(photo_dir(), ph["filename"]), os.path.join(photo_dir(), name))
+        except OSError:
+            continue
+        conn.execute("INSERT INTO part_photos (part_id, filename, source, source_url, page_url, sort) VALUES (?,?,?,?,?,?)",
+                     (dst, name, ph["source"], ph["source_url"], ph["page_url"], ph["sort"]))
+    conn.commit()
+
+
+def merge_media(conn, src, dst):
+    """`src` is about to be merged into `dst`: hand over its tags and any photo `dst` doesn't have.
+    Returns the leftover photo files, to remove once the merge is saved. Doesn't commit."""
+    def content(name):
+        try:
+            with open(os.path.join(photo_dir(), name), "rb") as f:
+                return f.read()
+        except OSError:
+            return None
+    conn.execute("INSERT OR IGNORE INTO part_tags (part_id, tag_id) SELECT ?, tag_id FROM part_tags WHERE part_id=?", (dst, src))
+    have = [content(ph["filename"]) for ph in part_photos(dst)]
+    extra = []
+    for ph in part_photos(src):
+        data = content(ph["filename"])
+        if data is None or data in have:
+            extra.append(ph["filename"])
+            continue
+        have.append(data)
+        conn.execute("""UPDATE part_photos SET part_id=?, sort=(SELECT COALESCE(MAX(sort), -1) + 1 FROM part_photos WHERE part_id=?)
+                        WHERE id=?""", (dst, dst, ph["id"]))
+    return extra
 
 
 class _SafeRedirect(urllib.request.HTTPRedirectHandler):

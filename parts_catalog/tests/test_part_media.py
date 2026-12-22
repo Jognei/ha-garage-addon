@@ -192,6 +192,39 @@ class PartMediaTest(unittest.TestCase):
         self.assertIn(d4, kinds)
         self.assertNotIn("Part photo", self.c.get("/api/refdata").get_json()["doc_kinds"])
 
+    def test_a_split_part_keeps_its_tags_and_photos_and_gives_them_back(self):
+        cid = self.c.post("/api/cars", json={"name": "DEMO-SPLIT", "mileage": 1000}).get_json()["id"]
+        pid = self.c.post("/api/parts", json={"name": "Widget", "car_id": cid, "qty": 4, "status": "On hand",
+                                              "tags": ["Axles A"]}).get_json()["id"]
+        def photo(i, color):
+            r = self.c.post(f"/api/parts/{i}/photos", data={"photo": (io.BytesIO(png(color)), "a.png")}, content_type="multipart/form-data")
+            self.assertEqual(r.status_code, 200)
+        photo(pid, (10, 200, 10, 255))
+        files = set(os.listdir(part_media.photo_dir()))
+        sid = self.c.post(f"/api/cars/{cid}/services", json={"title": "Front end", "parts": [{"id": pid, "qty": 1}]}).get_json()["id"]
+        used = next(p for p in self.c.get(f"/api/parts?car_id={cid}").get_json() if p["id"] != pid)
+        self.assertEqual((used["qty"], used["status"], used["tags"], used["photo_count"]), (1, "Installed", ["Axles A"], 1))
+        photo(used["id"], (10, 10, 200, 255))  # one taken after it went in
+        self.c.put(f"/api/parts/{used['id']}/tags", json={"add": ["Axles B"]})
+        self.c.delete(f"/api/services/{sid}")  # not installed after all: back with the rest
+        p, = self.c.get(f"/api/parts?car_id={cid}").get_json()
+        self.assertEqual((p["id"], p["qty"], sorted(p["tags"]), p["photo_count"]), (pid, 4, ["Axles A", "Axles B"], 2))
+        for ph in self.c.get(f"/api/parts/{pid}").get_json()["photos"]:
+            with self.c.get("/" + ph["url"]) as r:
+                self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(set(os.listdir(part_media.photo_dir())) - files), 1)  # the duplicate's file is gone
+
+    def test_search_and_export_know_tags(self):
+        cid = self.c.post("/api/cars", json={"name": "DEMO-TAGSEARCH"}).get_json()["id"]
+        self.c.post("/api/parts", json={"name": "Widget", "car_id": cid, "tags": ["Axles A", "Axles B"]})
+        self.assertEqual(len(self.c.get(f"/api/parts?car_id={cid}&q=axles").get_json()), 1)
+        self.assertEqual(self.c.get(f"/api/parts?car_id={cid}&q=gearbox").get_json(), [])
+        text = self.c.get(f"/api/export/parts.csv?car_id={cid}").get_data(as_text=True)
+        self.assertIn("Tags", text)
+        self.assertIn('Axles A, Axles B"', text)
+        for path in ("/api/documents?car_id=abc", "/api/parts?car_id=abc", "/api/tags?car_id=abc", "/api/export/parts.csv?car_id=abc"):
+            self.assertEqual(self.c.get(path).status_code, 400, path)
+
 
 if __name__ == "__main__":
     unittest.main()

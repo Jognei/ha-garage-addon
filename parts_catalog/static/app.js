@@ -342,7 +342,8 @@ function mileageDialog(car) {
 }
 
 // The yearly estimate and what it's based on, the readings as a line, and the list of them.
-async function mileageView(el, car, onChange = rerender) {
+// onChange runs when a reading is deleted (then the view redraws); without it the whole page does.
+async function mileageView(el, car, onChange) {
   const { yearly: y, readings } = await api(`/cars/${car.id}/mileage`);
   if (!el.isConnected) return;
   // services logged on one day repeat the same reading: show it once
@@ -372,6 +373,7 @@ async function mileageView(el, car, onChange = rerender) {
         for (const id of r.ids) await api(`/cars/${car.id}/mileage/${id}`, { method: 'DELETE' });
         toast('Reading deleted');
       } catch (e) { toast(e.message, true); }
+      if (!onChange) return rerender();
       onChange();
       if (el.isConnected) mileageView(el, car, onChange);
     };
@@ -671,7 +673,7 @@ async function serviceDialog(car, schedules, svc, checked, pre = {}) {
     ${schedules.length ? `<h3>This counts as (resets the schedule)</h3><div class="checks">${schedules.map((s) => `<label><input type="checkbox" name="sched" value="${s.id}" ${checked.includes(s.id) ? 'checked' : ''}> ${esc(s.title)}</label>`).join('')}</div>` : ''}
     ${parts.length ? `<h3>Parts used <span class="muted small" id="partsAt" style="font-weight:400"></span></h3>
       ${parts.length > 8 ? '<input id="partFilter" type="search" placeholder="Filter parts…" style="width:100%;margin-bottom:6px">' : ''}
-      <div class="use-list">${parts.map((p) => `<label class="use-row" data-text="${esc([p.name, p.brand, p.part_number, p.location, p.category].join(' ').toLowerCase())}">
+      <div class="use-list">${parts.map((p) => `<label class="use-row" data-text="${esc([p.name, p.brand, p.part_number, p.location, p.category, ...(p.tags || [])].join(' ').toLowerCase())}">
         <input type="checkbox" name="part" value="${p.id}" ${used.has(p.id) ? 'checked' : ''}>
         <span class="use-main"><b>${esc(p.name)}</b><span class="muted small">${esc(partSub(p))}</span></span>
         ${p.qty > 1 ? (linked.has(p.id) ? `<span class="small muted">×${p.qty}</span>` : `<span class="use-qty small">use <input class="useq" inputmode="numeric" value="${p.qty}"> of ${p.qty}</span>`) : ''}
@@ -841,7 +843,7 @@ async function projectDialog(car, p) {
     </div>
     ${parts.length ? `<h3>Parts for this project</h3>
       ${parts.length > 8 ? '<input id="partFilter" type="search" placeholder="Filter parts…" style="width:100%;margin-bottom:6px">' : ''}
-      <div class="use-list">${parts.map((x) => `<label class="use-row" data-text="${esc([x.name, x.brand, x.part_number, x.location, x.category].join(' ').toLowerCase())}">
+      <div class="use-list">${parts.map((x) => `<label class="use-row" data-text="${esc([x.name, x.brand, x.part_number, x.location, x.category, ...(x.tags || [])].join(' ').toLowerCase())}">
         <input type="checkbox" name="part" value="${x.id}" ${mine.has(x.id) ? 'checked' : ''}>
         <span class="use-main"><b>${esc(x.name)}</b><span class="muted small">${esc(partSub(x, p && p.id))}</span></span>
         <span class="small ${sCls(x.status)}">${esc(x.status)}</span></label>`).join('')}</div>` : ''}
@@ -1239,12 +1241,6 @@ function installDialog(p, car, done) {
     toast('Marked installed');
     done();
   }, { ok: 'Mark installed' });
-}
-
-function withParam(params, k, v) {
-  const p = new URLSearchParams(params);
-  if (v && v !== 'all') p.set(k, v); else p.delete(k);
-  return p;
 }
 
 function partDialog(p, cars, car) {

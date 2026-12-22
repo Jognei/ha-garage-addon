@@ -499,10 +499,12 @@ def api_export_parts():
     if cid == "none":
         name = "unassigned"
     elif cid:
-        car = db.row("SELECT name FROM cars WHERE id=?", (int(cid),))
+        car = db.row("SELECT name FROM cars WHERE id=?", (to_int(cid, "Vehicle"),))
         name = safe_name(car["name"]) if car else "parts"
-    rows = db.rows(PART_SELECT + where + " ORDER BY c.name, p.status, p.name COLLATE NOCASE", args)
-    cols = [("car", "Vehicle"), ("name", "Part"), ("part_number", "Part number"), ("brand", "Brand"), ("category", "Category"),
+    rows = part_media.enrich(db.rows(PART_SELECT + where + " ORDER BY c.name, p.status, p.name COLLATE NOCASE", args))
+    for r in rows:
+        r["tags"] = ", ".join(r["tags"])
+    cols = [("car", "Vehicle"), ("name", "Part"), ("part_number", "Part number"), ("brand", "Brand"), ("tags", "Tags"), ("category", "Category"),
             ("qty", "Qty"), ("status", "Status"), ("supplier", "Supplier"), ("price", "Price"), ("order_ref", "Order"),
             ("url", "Link"), ("purchased_date", "Purchased"), ("installed_mileage", "Installed at (mi)"),
             ("installed_date", "Installed on"), ("service_title", "Service"), ("service_date", "Service date"),
@@ -779,12 +781,17 @@ def back_on_hand(pid, car_id):
                    if mergeable(c) and same_part(c, into, car_id)]
         copies += joining
     if copies:
+        extra = []
         with db.connect() as conn:  # one write: stopped halfway, a copy would count twice or not at all
             conn.execute("UPDATE parts SET qty=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
                          ((into["qty"] or 1) + sum(c["qty"] or 1 for c in copies), into["id"]))
             # the copies left behind are split from `into` now, so they can still rejoin it when they come back
             conn.executemany("UPDATE parts SET split_from=? WHERE split_from=?", [(into["id"], c["id"]) for c in copies])
+            for c in copies:
+                extra += part_media.merge_media(conn, c["id"], into["id"])
             conn.executemany("DELETE FROM parts WHERE id=?", [(c["id"],) for c in copies])
+        for name in extra:
+            part_media.remove_photo_file(name)
 
 
 def save_service(car_id, service_id, b):
@@ -833,6 +840,7 @@ def save_service(car_id, service_id, b):
             copy["qty"], copy["split_from"] = u["qty"], pid
             pid = db.execute(f"INSERT INTO parts ({','.join(copy)}) VALUES ({','.join('?' * len(copy))})",
                              list(copy.values())).lastrowid
+            part_media.copy_media(p["id"], pid)
         db.execute("""UPDATE parts SET service_id=?, car_id=COALESCE(car_id, ?), status='Installed', installed_date=?,
                       installed_mileage=COALESCE(?, installed_mileage), updated_at=CURRENT_TIMESTAMP WHERE id=?""",
                    (service_id, car_id, date, mileage, pid))
@@ -1009,7 +1017,8 @@ PART_SELECT = """SELECT p.*, c.name AS car, d.title AS document_title, d.filenam
 
 
 def part_filter(a):
-    """The Parts list's filters, car_id (an id or "none"), status (comma-separated) and q, as (" WHERE ...", args)."""
+    """The Parts list's filters, car_id (an id or "none"), status and tag (comma-separated), photo (0/1)
+    and q (tags count too), as (" WHERE ...", args)."""
     where, args = [], []
     if a.get("car_id"):
         cid = a["car_id"]
@@ -1017,7 +1026,7 @@ def part_filter(a):
             where.append("p.car_id IS NULL")
         else:
             where.append("p.car_id=?")
-            args.append(int(cid))
+            args.append(to_int(cid, "Vehicle"))
     if a.get("status"):
         sts = a["status"].split(",")
         where.append(f"p.status IN ({','.join('?' * len(sts))})")
@@ -1034,8 +1043,9 @@ def part_filter(a):
         like = f"%{q}%"
         digits = re.sub(r"\D", "", q)
         where.append("(p.name LIKE ? OR p.part_number LIKE ? OR p.brand LIKE ? OR p.notes LIKE ? OR p.supplier LIKE ? OR p.category LIKE ?"
+                     " OR EXISTS (SELECT 1 FROM part_tags pt JOIN tags t ON t.id=pt.tag_id WHERE pt.part_id=p.id AND t.name LIKE ?)"
                      + (" OR REPLACE(p.part_number,' ','') LIKE ?" if len(digits) >= 3 else "") + ")")
-        args += [like] * 6 + ([f"%{digits}%"] if len(digits) >= 3 else [])
+        args += [like] * 7 + ([f"%{digits}%"] if len(digits) >= 3 else [])
     return (" WHERE " + " AND ".join(where) if where else ""), args
 
 
@@ -1264,7 +1274,7 @@ def api_documents():
         where.append("d.car_id IS NULL")
     elif request.args.get("car_id"):
         where.append("d.car_id=?")
-        args.append(int(request.args["car_id"]))
+        args.append(to_int(request.args["car_id"], "Vehicle"))
     return jsonify(db.rows(f"""SELECT d.*, c.name AS car,
                                (SELECT COUNT(*) FROM parts p WHERE p.document_id=d.id) AS parts
                                FROM documents d LEFT JOIN cars c ON c.id=d.car_id WHERE {' AND '.join(where)}

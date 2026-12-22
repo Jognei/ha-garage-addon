@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.64
+
+- Using some of a part's quantity in a service: the installed ones keep the part's photos and tags, and give back
+  anything added to them if the service is removed.
+- Searching parts also looks at their tags, and the exported parts list has a Tags column.
+
 ## 1.0.63
 
 - Miles per year: a ballpark of how far you drive each vehicle in a year, next to its odometer. Tap it for the
