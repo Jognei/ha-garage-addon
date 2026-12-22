@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.65
+
+- Estimated due dates follow how much you've been driving lately (the last 3 months) instead of the past year's
+  average, so services due by mileage show up in time when you drive more. With too few recent readings it still
+  uses the past year.
+
 ## 1.0.64
 
 - Using some of a part's quantity in a service: the installed ones keep the part's photos and tags, and give back

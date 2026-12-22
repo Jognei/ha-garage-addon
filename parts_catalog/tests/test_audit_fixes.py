@@ -564,6 +564,23 @@ class AuditFixesTest(unittest.TestCase):
                         headers={"Authorization": f"Bearer {key}"}).get_json()["result"]
         self.assertEqual(json.loads(r["content"][0]["text"])["upcoming"][0]["est_date"], est)
 
+    def test_due_dates_follow_recent_driving(self):
+        def est(name, readings):
+            cid = self.car(name)
+            for days, m in readings:
+                self.c.post(f"/api/cars/{cid}/mileage", json={"mileage": m, "date": ago(days)})
+            self.c.post(f"/api/cars/{cid}/schedules", json={"items": [{"title": "Oil", "interval_miles": 5000, "last_mileage": 17000}]})
+            u = self.c.get(f"/api/cars/{cid}").get_json()["upcoming"][0]
+            self.assertEqual(u["miles_left"], 2000)
+            return u["est_date"]
+        # 10,000 miles in 300 days, 2,000 of them in the last 40: 50 a day, not 33
+        self.assertEqual(est("DEMO-PACE-UP", [(300, 10000), (40, 18000), (0, 20000)]), ago(-40))
+        # less driving lately moves it out
+        self.assertEqual(est("DEMO-PACE-DOWN", [(300, 10000), (40, 19600), (0, 20000)]), ago(-200))
+        # one trip in the last two weeks isn't a pace, and neither is standing still: the past year's
+        self.assertEqual(est("DEMO-PACE-TRIP", [(300, 10000), (20, 18500), (0, 20000)]), ago(-60))
+        self.assertEqual(est("DEMO-PACE-PARKED", [(300, 10000), (100, 20000), (60, 20000)]), ago(-48))
+
     def test_yearly_mileage_estimate(self):
         def yearly(cid):
             r = self.c.get(f"/api/cars/{cid}/mileage").get_json()

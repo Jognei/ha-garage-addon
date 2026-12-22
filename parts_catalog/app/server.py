@@ -306,7 +306,11 @@ def driving(car_id, days=365):
 
 
 def miles_per_day(car_id):
-    d = driving(car_id)
+    """The pace due dates are estimated from: the last 90 days' driving, or the past year's when the readings of those
+    days cover less than a month (a single trip would throw it off)."""
+    d = driving(car_id, 90)
+    if not d or d["days"] < 30:
+        d = driving(car_id)
     return d["miles"] / d["days"] if d else None
 
 
